@@ -2312,8 +2312,7 @@ pub async fn check_for_updates_impl(
                 sha256: None,
                 size_bytes: None,
                 key_status: "unconfigured",
-                message: "Signed release updates are not enabled in this build."
-                    .to_owned(),
+                message: "Signed release updates are not enabled in this build.".to_owned(),
             },
             None,
         ));
