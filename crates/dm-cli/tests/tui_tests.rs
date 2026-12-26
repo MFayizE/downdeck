@@ -640,7 +640,7 @@ fn detail_pane_toggles_and_requests_the_peers_of_the_selection() {
 }
 
 #[test]
-fn add_dialog_validates_http_and_https_only() {
+fn add_dialog_takes_links_of_the_web_and_of_torrents_only() {
     let mut app = three_rows();
     assert_eq!(app.handle_key(key('a')), None);
     assert!(matches!(app.mode, Mode::AddUrl(_)));
@@ -652,7 +652,8 @@ fn add_dialog_validates_http_and_https_only() {
         matches!(app.mode, Mode::AddUrl(_)),
         "stays open on a bad URL"
     );
-    assert!(app.notice.as_deref().unwrap_or("").contains("http"));
+    let notice = app.notice.as_deref().unwrap_or("");
+    assert!(notice.contains("web links and magnet links"), "{notice}");
     for _ in 0..19 {
         app.handle_key(press(KeyCode::Backspace));
     }
@@ -664,6 +665,15 @@ fn add_dialog_validates_http_and_https_only() {
         Some(Action::Add("https://example.com/file.iso".into()))
     );
     assert_eq!(app.mode, Mode::Normal);
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    app.handle_key(key('a'));
+    for c in magnet.chars() {
+        app.handle_key(key(c));
+    }
+    assert_eq!(
+        app.handle_key(press(KeyCode::Enter)),
+        Some(Action::Add(magnet.into()))
+    );
     // Esc cancels.
     app.handle_key(key('a'));
     app.handle_key(press(KeyCode::Esc));
