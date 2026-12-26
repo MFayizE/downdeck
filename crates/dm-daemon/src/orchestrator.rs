@@ -71,6 +71,7 @@ mod restart;
 mod speeds;
 mod streams;
 mod target;
+mod torrent_place;
 mod torrents;
 mod unpacking;
 mod watching;
@@ -2903,6 +2904,9 @@ impl DaemonService for DaemonServiceAdapter {
             }
             mgr.refuse_watched(req.dest_dir.as_deref())?;
             let trimmed_url = req.url.trim().to_owned();
+            if torrent_place::is_magnet(&trimmed_url) {
+                return mgr.add_magnet(&trimmed_url, &req).await;
+            }
             let allowed_hosts = job_host_list(&trimmed_url, req.allowed_hosts.as_deref())?;
             if let Some(key) = req.idempotency_key.as_deref() {
                 handoff::check_idempotency_key(key, &trimmed_url)?;
@@ -4483,7 +4487,8 @@ impl DaemonService for DaemonServiceAdapter {
             if dm_ipc::caller::is_remote() {
                 req.allow_private_network = false;
             }
-            req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            let folder = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            req.dest_dir = Some(mgr.folder_or_default(folder));
             mgr.refuse_watched(req.dest_dir.as_deref())?;
             let resp = mgr
                 .protocols
@@ -4505,7 +4510,8 @@ impl DaemonService for DaemonServiceAdapter {
                 req.allow_private_network = false;
                 req.allow_lan_peers = false;
             }
-            req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            let folder = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            req.dest_dir = Some(mgr.folder_or_default(folder));
             let ratio = torrents::checked_ratio(req.seed_ratio)?;
             let resp = mgr
                 .protocols

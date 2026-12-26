@@ -110,11 +110,16 @@ impl NewTorrent {
 }
 
 /// How a torrent is loaded.
+#[derive(Default)]
 pub struct TorrentChoice {
     pub dest_dir: PathBuf,
     pub selected_files: Option<Vec<usize>>,
     pub allow_lan_peers: bool,
     pub allow_private_network: bool,
+    /// Beside the tag that every torrent has.
+    pub tags: Vec<String>,
+    /// It waits until the user starts it.
+    pub paused: bool,
 }
 
 /// What earlier runs and the user's choice mean for a run.
@@ -191,6 +196,7 @@ impl DaemonProtocols {
             selected_files: req.selected_files,
             allow_lan_peers: req.allow_lan_peers,
             allow_private_network: req.allow_private_network,
+            ..TorrentChoice::default()
         };
         self.add_torrent(store, torrent, choice, is_watched).await
     }
@@ -225,9 +231,16 @@ impl DaemonProtocols {
         self.persist_resume(store, &id, desc, Some(&torrent.payload))
             .await?;
 
+        let state = if choice.paused {
+            DownloadState::Paused
+        } else {
+            DownloadState::Queued
+        };
+        let mut tags = vec!["torrent".to_owned()];
+        tags.extend(choice.tags);
         let row = NewDownloadRecord {
             id: Some(id.clone()),
-            state: DownloadState::Queued,
+            state,
             scheme: "torrent".to_owned(),
             original_url: torrent.origin,
             referrer_url: None,
@@ -240,7 +253,7 @@ impl DaemonProtocols {
             priority_mode: PriorityMode::NormalSegmented,
             expected_checksum: None,
             category: "torrent".to_owned(),
-            tags: vec!["torrent".to_owned()],
+            tags,
             notes: String::new(),
         };
         if let Err(e) = store.insert_download(row).await {
@@ -249,7 +262,7 @@ impl DaemonProtocols {
         }
         Ok(EnqueueResponse {
             id,
-            state: DownloadState::Queued,
+            state,
             dedup_warning: None,
         })
     }
@@ -383,7 +396,7 @@ impl DaemonProtocols {
 
 /// Files get their names only when all of them are complete, and none replaces one that is there.
 /// That is said before gigabytes are loaded.
-fn refuse_existing(
+pub fn refuse_existing(
     meta: &TorrentMetadata,
     dest_dir: &Path,
     selected: Option<&[usize]>,

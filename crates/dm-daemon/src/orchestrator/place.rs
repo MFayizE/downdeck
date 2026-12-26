@@ -4,8 +4,9 @@
 //!
 //! On the same volume a rename at the end is enough. To another volume a plain web download goes
 //! at once ([`DownloadManager::follow_place`]): the disk writer copies what is there while new data
-//! goes to both files, and then only the new file is left. Everything else, such as a stream or a
-//! torrent, is moved when it is complete.
+//! goes to both files, and then only the new file is left. A torrent goes on in its new folder
+//! ([`DownloadManager::place_torrent`]). Everything else, such as a stream, is moved when it is
+//! complete.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
@@ -47,13 +48,27 @@ impl PlaceLocks {
 impl DownloadManager {
     /// Moves a complete file to `new_path`, or remembers the path until the file is complete. A
     /// name that is taken gets a number.
-    pub(super) async fn place(&self, id: &str, new_path: &str) -> Result<RelinkResponse, ApiError> {
+    pub(super) async fn place(
+        self: &Arc<Self>,
+        id: &str,
+        new_path: &str,
+    ) -> Result<RelinkResponse, ApiError> {
         if dm_ipc::caller::is_remote() {
             return Err(refused("only this computer can move a file"));
         }
         let wanted = safe_target(new_path)?;
         if self.is_watched(wanted.dest_dir()) {
             return Err(refused(watching::WATCHED));
+        }
+        // Without the lock: a run that is being stopped may need it for its end.
+        let row = self.store.get_download(id).await.map_err(db_to_api_error)?;
+        if self.place_torrent(&row.summary, wanted.dest_dir()).await? {
+            let final_path = wanted.dest_dir().join(&row.summary.filename);
+            return Ok(RelinkResponse {
+                id: id.to_owned(),
+                file_presence: FilePresence::Present,
+                final_path: final_path.to_string_lossy().into_owned(),
+            });
         }
         let _lock = self.place_locks.lock(id).await;
         let detail = self.store.get_download(id).await.map_err(db_to_api_error)?;
@@ -124,7 +139,12 @@ impl DownloadManager {
     }
 
     /// Refuses a folder on another volume that the whole file does not fit on.
-    async fn has_room(&self, current: &str, folder: &Path, total: u64) -> Result<(), ApiError> {
+    pub(super) async fn has_room(
+        &self,
+        current: &str,
+        folder: &Path,
+        total: u64,
+    ) -> Result<(), ApiError> {
         let storage = Arc::clone(&self.storage);
         let (current, folder) = (PathBuf::from(current), folder.to_path_buf());
         let checked = tokio::task::spawn_blocking(move || {
