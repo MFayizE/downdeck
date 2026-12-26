@@ -31,7 +31,7 @@
         var ua = navigator.userAgent, touch = /Android|iPhone|iPad|CrOS/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1);
         var os = touch ? "" : /Win/.test(ua) ? "windows" : /Mac/.test(ua) ? "macos" : /Linux|X11/.test(ua) ? "linux" : "";
         if (os) html.dataset.os = os;
-        /* a button gets the name of the system before it is painted; src/download.ts adds the file for the chip */
+        /* a button gets the name of the system before it is painted; src/download.ts adds the file for the chip, and the newest release */
         window.offer = function (button) {
           var says = { windows: ["Windows", "Free, 8.9 MB, version 0.1.0"], macos: ["macOS", "Free, 11.5 MB, for Apple silicon"], linux: ["Linux", "Free, 92.0 MB, AppImage"] }[os];
           if (says) { button.firstChild.data = "Download for " + says[0]; button.lastElementChild.textContent = says[1]; }
@@ -48,7 +48,7 @@
         }, { passive: true });
       })(document.documentElement);
     </script>
-    <script type="module" crossorigin src="./assets/index-C5ZdO7_J.js"></script>
+    <script type="module" crossorigin src="./assets/index-BbBa47R-.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-CFpMV8x9.css">
   </head>
   <body>
@@ -141,7 +141,7 @@
           <p class="oath">No account. No telemetry. All code public, under MIT or Apache-2.0.</p>
           <div class="command">
             <p>Every file of a release carries a signed record of the build that made it. One command checks it:</p>
-            <div class="line"><code>gh attestation verify Downdeck_0.1.0_x64-setup.exe --repo MFayizE/downdeck</code><button type="button" class="copy">Copy</button></div>
+            <div class="line"><code>gh attestation verify <span data-check>Downdeck_0.1.0_x64-setup.exe</span> --repo MFayizE/downdeck</code><button type="button" class="copy">Copy</button></div>
           </div>
           <p>Your own downloads are checked as well, against SHA-256, SHA-512, BLAKE3, MD5 or a minisign signature.</p>
           <p>There is a terminal version too: <code>downdeck add</code> for one link, <code>downdeck tui</code> for the full list. <code>downdeck mcp</code> lets an AI assistant look, and it changes nothing unless you allow it.</p>
@@ -187,10 +187,10 @@
               <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.1.0/Downdeck_0.1.0_arm64.deb">Debian, Ubuntu, ARM <span>14.0 MB</span></a></li>
               <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.1.0/Downdeck-0.1.0-1.aarch64.rpm">Fedora, openSUSE, ARM <span>14.0 MB</span></a></li>
             </ul>
-            <p>For servers there is a container: <code>ghcr.io/mfayize/downdeck:0.1.0</code></p>
+            <p>For servers there is a container: <code>ghcr.io/mfayize/downdeck:<span data-version>0.1.0</span></code></p>
           </div>
         </div>
-        <p class="early">Version 0.1.0 is an early version. It has no paid signature, which is why Windows and macOS ask first, and it has been tested by hand only on Windows. If something breaks, <a href="https://github.com/MFayizE/downdeck/issues">say so</a>.</p>
+        <p class="early">Version <span data-version>0.1.0</span> has no paid signature, which is why Windows and macOS ask first, and it has been tested by hand only on Windows. If something breaks, <a href="https://github.com/MFayizE/downdeck/issues">say so</a>.</p>
       </section>
     </main>
 
@@ -198,7 +198,7 @@
       <p>Downdeck, the modern, open-source download manager.</p>
       <ul>
         <li><a href="https://github.com/MFayizE/downdeck">Source code</a></li>
-        <li><a href="https://github.com/MFayizE/downdeck/releases/tag/v0.1.0">Release notes</a></li>
+        <li><a data-notes href="https://github.com/MFayizE/downdeck/releases/tag/v0.1.0">Release notes</a></li>
         <li><a href="https://github.com/MFayizE/downdeck/issues">Report a problem</a></li>
       </ul>
     </footer>
