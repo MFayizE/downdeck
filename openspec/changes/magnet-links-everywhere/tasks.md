@@ -10,7 +10,7 @@
 
 - [x] 2.1 Connector: magnet links from the menu and the link collection, `already_added`. Verify: `cargo test -p dm-native-host`.
 - [x] 2.2 Extension: menu, link collection, reason in the popup, video without an address. Verify: `npx vitest run` in `apps/extension`.
-- [ ] 2.3 The real way from the browser through the connector to the daemon, with a torrent on this computer.
+- [x] 2.3 The real way from the browser through the connector to the daemon, with a torrent on this computer.
 
 ## 3. Application, web page and terminal
 
