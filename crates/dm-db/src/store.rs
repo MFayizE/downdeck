@@ -220,6 +220,11 @@ enum WriteCmd {
         total: u64,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    RecordFolder {
+        id: String,
+        folder: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     SetSetting {
         key: String,
         value_json: String,
@@ -728,6 +733,21 @@ impl SqliteStore {
                 filename: filename.to_owned(),
                 title: title.to_owned(),
                 total,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Stores the folder of an unfinished download that keeps no partial file in its row.
+    pub async fn record_folder(&self, id: &str, folder: &str) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RecordFolder {
+                id: id.to_owned(),
+                folder: folder.to_owned(),
                 reply: tx,
             })
             .await
@@ -1848,6 +1868,9 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         } => {
             let _ = reply.send(exec_record_name(conn, &id, &filename, &title, total));
         }
+        WriteCmd::RecordFolder { id, folder, reply } => {
+            let _ = reply.send(exec_record_folder(conn, &id, &folder));
+        }
         WriteCmd::SetSetting {
             key,
             value_json,
@@ -2548,6 +2571,19 @@ fn exec_record_progress(
         ],
     )
     .map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(())
+}
+
+fn exec_record_folder(conn: &Connection, id: &str, folder: &str) -> Result<(), DbError> {
+    let changed = conn
+        .execute(
+            "UPDATE downloads SET dest_dir = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, folder, now_epoch_ms()],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
     Ok(())
 }
 

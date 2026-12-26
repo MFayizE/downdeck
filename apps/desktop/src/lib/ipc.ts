@@ -273,6 +273,9 @@ export const api = {
   getAppInfo: () => invoke<AppInfoView>("get_app_info"),
   enqueueTorrentFile: (folder?: FolderChoice) =>
     invoke<EnqueueFileResult>("enqueue_torrent_file", { args: folder ? { folder } : {} }),
+  /** Adds the torrent of a `.torrent` file that was downloaded, in the same folder. */
+  startTorrentFile: (downloadId: string) =>
+    invoke<EnqueueFileResult>("enqueue_torrent_file", { args: { downloadId } }),
   enqueueMetalinkFile: (folder?: FolderChoice) =>
     invoke<EnqueueFileResult>("enqueue_metalink_file", { args: folder ? { folder } : {} }),
   /** `page`: the address is a page with a video, and not the stream itself. */

@@ -6,7 +6,7 @@ import AddUrlDialog from "./components/dialogs/AddUrlDialog.svelte";
 import ChangeDialog from "./components/dialogs/ChangeDialog.svelte";
 import StatusCell from "./components/list/StatusCell.svelte";
 import { commandsFor } from "./rowActions";
-import { isShared, ratioOf, shareNote, torrentWork, UNTIL_STOPPED } from "./torrents";
+import { isShared, linkOf, ratioOf, shareNote, torrentWork, UNTIL_STOPPED } from "./torrents";
 import type { DownloadRow, TorrentView } from "./types";
 
 const invokeMock = vi.fn();
@@ -47,6 +47,14 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   invokeMock.mockReset();
+});
+
+describe("the link of a download", () => {
+  it("leads others to a torrent, too", () => {
+    const url = "https://torrent.local/00ff";
+    expect(linkOf({ url, filename: "A & B" })).toBe("magnet:?xt=urn:btih:00ff&dn=A%20%26%20B");
+    expect(linkOf({ url: "https://a.test/x", filename: "x" })).toBe("https://a.test/x");
+  });
 });
 
 describe("what a torrent does", () => {

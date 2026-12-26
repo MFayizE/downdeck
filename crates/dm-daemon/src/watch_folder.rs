@@ -107,7 +107,7 @@ fn read_whole(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     (!bytes.is_empty() && bytes.len() as u64 <= max_bytes).then_some(bytes)
 }
 
-/// Parses a `.txt` URL list: skips blank lines and `#` comments, keeps only valid `http(s)` URLs,
+/// Parses a `.txt` URL list: skips blank lines and `#` comments, keeps only web and magnet links,
 /// deduplicates, and caps at [`MAX_URLS_PER_LIST`].
 pub fn parse_watch_url_list(raw: &str) -> UrlList {
     let mut list = UrlList::default();
@@ -117,7 +117,10 @@ pub fn parse_watch_url_list(raw: &str) -> UrlList {
             continue;
         };
         let known = |links: &[String]| links.iter().any(|link| link == url.as_str());
-        if !matches!(url.scheme(), "http" | "https") || known(&list.urls) || known(&list.left_out) {
+        if !matches!(url.scheme(), "http" | "https" | "magnet")
+            || known(&list.urls)
+            || known(&list.left_out)
+        {
             continue;
         }
         if list.urls.len() < MAX_URLS_PER_LIST {
@@ -303,6 +306,14 @@ mod tests {
         let list = parse_watch_url_list(&format!("\u{feff}{}", lines.join("\r\n")));
         assert_eq!(list.urls, lines[..MAX_URLS_PER_LIST]);
         assert_eq!(list.left_out, lines[MAX_URLS_PER_LIST..]);
+    }
+
+    #[test]
+    fn a_list_can_have_magnet_links_but_no_links_to_files_of_this_computer() {
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A%20name";
+        let text = format!("{magnet}\nfile:///etc/passwd\nhttps://example.com/a\n{magnet}\n");
+        let list = parse_watch_url_list(&text);
+        assert_eq!(list.urls, [magnet, "https://example.com/a"]);
     }
 
     #[cfg(unix)]

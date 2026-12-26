@@ -292,8 +292,8 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(context)?;
 
-    app.run(|app, event| {
-        if let RunEvent::ExitRequested { code, api, .. } = event {
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { code, api, .. } => {
             let explicit = app
                 .try_state::<AppState>()
                 .is_some_and(|s| s.explicit_quit.load(Ordering::SeqCst));
@@ -303,6 +303,13 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
                 api.prevent_exit();
             }
         }
+        // A click in the Dock, Finder or Spotlight starts no second copy that could tell this one.
+        // Also with a small window open: only the main window leads to everything else.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            let _ = window::show_main_window(app);
+        }
+        _ => {}
     });
     Ok(())
 }

@@ -77,7 +77,7 @@ gh attestation verify <file> --repo MFayizE/downdeck
 
 ### In your browser
 
-The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list. Hold Alt while you click, and the browser keeps that one download.
+The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list. A right click sends a single link, also a magnet link. Hold Alt while you click, and the browser keeps that one download.
 
 - **Chrome, Edge, Brave and other Chromium browsers:** the extension comes with the app. *Settings, Browser and video* shows the three steps to add it.
 - **Firefox:** the extension is finished, but Firefox only keeps extensions from Mozilla's store, and it is not there yet.
@@ -96,7 +96,7 @@ The extension hands your downloads over, puts a download button on videos, and c
 
 - Checks with SHA-256, SHA-512, BLAKE3 or MD5, and minisign signatures of publishers you trust
 - Unpacks `zip`, `7z` and `tar`, also with a password, each into a folder of its own. `rar` needs a free helper
-- Turns a video into MP3 or MP4, or cuts out a part, with the free helper `FFmpeg`
+- Turns a video into MP3 or MP4, or cuts out a part, with the free helper `FFmpeg`. On a Mac and on Linux, Downdeck uses the one from Homebrew or your package manager
 - Scans with your own virus scanner, or asks VirusTotal without sending the file
 - Starts your program or calls your webhook
 
@@ -194,7 +194,7 @@ downdeck mcp                                      # let an AI assistant read the
 The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
 
 ```sh
-docker pull ghcr.io/mfayize/downdeck:0.2.0
+docker pull ghcr.io/mfayize/downdeck:0.3.0
 ```
 
 The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.

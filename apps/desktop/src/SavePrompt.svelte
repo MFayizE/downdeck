@@ -34,7 +34,12 @@
   );
   const loading = $derived(items.some((i) => i.state !== "Completed"));
   const nameOf = ({ id, filename }: SaveItemView) => names[id] ?? filename;
-  const archives = $derived(items.map(nameOf).filter(isArchive));
+  const archives = $derived(
+    items
+      .filter((i) => !i.torrent)
+      .map(nameOf)
+      .filter(isArchive),
+  );
   const extract = $derived(extractChosen ?? autoExtract);
 
   async function refresh() {
@@ -59,6 +64,7 @@
   function progress(item: SaveItemView): string {
     if (item.state === "Completed") return `${formatBytes(item.totalBytes)}, already here`;
     if (item.state === "Failed") return "The download failed";
+    if (item.torrent && !item.totalBytes) return "Looking for peers…";
     if (!item.downloadedBytes) return "Starting…";
     if (!item.totalBytes) return `${formatBytes(item.downloadedBytes)} loaded, size not known`;
     const percent = Math.floor(formatPercent(item.downloadedBytes, item.totalBytes));
@@ -96,7 +102,9 @@
           items: items.map((item) => ({
             id: item.id,
             filename: nameOf(item),
-            ...wishFor(nameOf(item), { extract, usual: autoExtract, password }),
+            ...(item.torrent
+              ? {}
+              : wishFor(nameOf(item), { extract, usual: autoExtract, password })),
           })),
           folder: chosen?.choice ?? null,
           stopAsking,
@@ -153,14 +161,15 @@
       <label class="field">
         <input
           type="text"
-          aria-label="File name"
+          aria-label={item.torrent ? "Name of the torrent" : "File name"}
+          readonly={item.torrent}
           value={nameOf(item)}
           oninput={(e) => (names[item.id] = e.currentTarget.value)}
           autocomplete="off"
           spellcheck="false"
         />
         <span class="hint about">
-          <span class="ellipsis">From {item.site}</span>
+          <span class="ellipsis">{item.torrent ? "Torrent" : `From ${item.site}`}</span>
           <span class="size">{progress(item)}</span>
         </span>
       </label>

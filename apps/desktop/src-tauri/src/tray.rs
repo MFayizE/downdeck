@@ -107,6 +107,42 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
     Ok(tray)
 }
 
+/// Whether the desktop shows the icon. On Linux it is made also when nothing shows it, as in GNOME
+/// without an extension: then the program would go on without any sign, and nobody could quit it.
+/// Desktops with X11 may still show it in the old way, so only Wayland is asked.
+#[must_use]
+pub fn is_shown() -> bool {
+    !crate::window::is_wayland_session() || !lacks_icon_host()
+}
+
+#[cfg(target_os = "linux")]
+fn lacks_icon_host() -> bool {
+    let mut question = std::process::Command::new("gdbus");
+    question
+        .args(["call", "--session", "--timeout", "2"])
+        .args(["--dest", "org.freedesktop.DBus"])
+        .args(["--object-path", "/org/freedesktop/DBus"])
+        .args(["--method", "org.freedesktop.DBus.NameHasOwner"])
+        .arg("org.kde.StatusNotifierWatcher")
+        // Libraries of an AppImage do not fit the programs of the system.
+        .env_remove("LD_LIBRARY_PATH");
+    // Without an answer, the icon counts as visible.
+    question
+        .output()
+        .is_ok_and(|answer| answer.status.success() && says_no(&answer.stdout))
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn lacks_icon_host() -> bool {
+    false
+}
+
+/// `gdbus` writes `(false,)` or `(true,)`.
+#[cfg(any(target_os = "linux", test))]
+fn says_no(answer: &[u8]) -> bool {
+    answer.trim_ascii_start().starts_with(b"(false")
+}
+
 fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         ID_SHOW => {
@@ -131,5 +167,18 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         ID_QUIT => crate::lifecycle::quit(app, false),
         ID_QUIT_STOP => crate::lifecycle::quit(app, true),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::says_no;
+
+    #[test]
+    fn only_a_clear_no_means_that_the_icon_is_invisible() {
+        assert!(says_no(b"(false,)\n"));
+        for other in [&b"(true,)\n"[..], b"", b"Error: false"] {
+            assert!(!says_no(other));
+        }
     }
 }

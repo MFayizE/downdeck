@@ -212,7 +212,7 @@ pub fn render(frame: &mut Frame<'_>, app: &TuiApp) {
             frame,
             area,
             &app.theme,
-            "Add URL (http/https)",
+            "Add a link (web or magnet)",
             input,
             "Enter: add   Esc: cancel",
         ),

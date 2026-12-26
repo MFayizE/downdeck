@@ -30,7 +30,7 @@ pub enum SanitizeError {
     ControlCharacters,
     #[error("invalid URL")]
     InvalidUrl,
-    #[error("only http and https URLs are supported")]
+    #[error("this kind of link is not supported")]
     UnsupportedScheme,
     #[error("invalid filename hint")]
     InvalidFilename,
@@ -62,6 +62,18 @@ pub struct SanitizedHeaders {
 /// characters (the `url` crate silently strips tabs/newlines, so they are rejected *before*
 /// parsing), and a non-empty host. Returns the normalized URL.
 pub fn validate_url(raw: &str) -> Result<String, SanitizeError> {
+    let parsed = parse_link(raw)?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err(SanitizeError::UnsupportedScheme),
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(SanitizeError::InvalidUrl);
+    }
+    Ok(parsed.into())
+}
+
+fn parse_link(raw: &str) -> Result<Url, SanitizeError> {
     if raw.is_empty() {
         return Err(SanitizeError::Empty);
     }
@@ -71,12 +83,32 @@ pub fn validate_url(raw: &str) -> Result<String, SanitizeError> {
     if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(SanitizeError::ControlCharacters);
     }
-    let parsed = Url::parse(raw).map_err(|_| SanitizeError::InvalidUrl)?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => return Err(SanitizeError::UnsupportedScheme),
+    Url::parse(raw).map_err(|_| SanitizeError::InvalidUrl)
+}
+
+/// Whether a link says that it is a magnet link. [`validate_magnet`] checks the rest.
+#[must_use]
+pub fn is_magnet(raw: &str) -> bool {
+    raw.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"))
+}
+
+/// Validates a magnet link with the limits of [`validate_url`]. It has to name the hash of a
+/// torrent (`xt=urn:btih:`); the daemon reads the hash itself.
+pub fn validate_magnet(raw: &str) -> Result<String, SanitizeError> {
+    let parsed = parse_link(raw)?;
+    if parsed.scheme() != "magnet" {
+        return Err(SanitizeError::UnsupportedScheme);
     }
-    if parsed.host_str().is_none_or(str::is_empty) {
+    let names_a_torrent = parsed.query_pairs().any(|(key, value)| {
+        let hash = value
+            .get(..9)
+            .filter(|kind| kind.eq_ignore_ascii_case("urn:btih:"))
+            .map(|_| &value[9..]);
+        // `xt.1` is the form for several of them.
+        (key == "xt" || key.starts_with("xt.")) && hash.is_some_and(|hash| !hash.is_empty())
+    });
+    if !names_a_torrent {
         return Err(SanitizeError::InvalidUrl);
     }
     Ok(parsed.into())
@@ -286,6 +318,44 @@ mod tests {
         authorization: true,
     };
 
+    const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_magnet_link_has_to_name_a_torrent() {
+        let full = format!("{MAGNET}&dn=A%20name&tr=http%3A%2F%2Ftracker.example%2Fannounce");
+        assert_eq!(validate_magnet(&full).as_deref(), Ok(full.as_str()));
+        for other in [
+            MAGNET.replace("magnet", "MAGNET"),
+            MAGNET.replace("urn:btih", "URN:BTIH"),
+            MAGNET.replace("xt=", "dn=x&xt.1="),
+        ] {
+            assert!(
+                is_magnet(&other) && validate_magnet(&other).is_ok(),
+                "{other}"
+            );
+        }
+        for (bad, why) in [
+            ("magnet:", SanitizeError::InvalidUrl),
+            ("magnet:?dn=Name", SanitizeError::InvalidUrl),
+            ("magnet:?xt=urn:btih:", SanitizeError::InvalidUrl),
+            ("magnet:?xt=urn:sha1:ABC", SanitizeError::InvalidUrl),
+            ("magnet:?xt=urn:btih:ab c", SanitizeError::ControlCharacters),
+            (
+                "magnet:?xt=urn:btih:ab\nc",
+                SanitizeError::ControlCharacters,
+            ),
+            (
+                "https://a.test/?xt=urn:btih:ab",
+                SanitizeError::UnsupportedScheme,
+            ),
+        ] {
+            assert_eq!(validate_magnet(bad), Err(why), "{bad:?}");
+        }
+        let long = format!("{MAGNET}&dn={}", "a".repeat(MAX_URL_BYTES));
+        assert_eq!(validate_magnet(&long), Err(SanitizeError::TooLong));
+        assert!(!is_magnet("magnét:?xt=urn:btih:ab") && !is_magnet("mag"));
+    }
+
     #[test]
     fn url_accepts_http_https_and_normalizes() {
         assert_eq!(
@@ -329,6 +399,11 @@ mod tests {
             Err(SanitizeError::ControlCharacters)
         );
         assert_eq!(validate_url("https://"), Err(SanitizeError::InvalidUrl));
+        assert_eq!(
+            validate_url(MAGNET),
+            Err(SanitizeError::UnsupportedScheme),
+            "only `validate_magnet` takes it"
+        );
         assert_eq!(validate_url("notaurl"), Err(SanitizeError::InvalidUrl));
         let prefix = "https://example.com/";
         let at_limit = format!("{prefix}{}", "a".repeat(MAX_URL_BYTES - prefix.len()));

@@ -103,6 +103,9 @@ export interface UiPreferencesPatch {
 export interface SaveItemView {
   id: string;
   filename: string;
+  /** It keeps the names of its files, so only the folder can be chosen. */
+  torrent: boolean;
+  /** Empty for a torrent. */
   site: string;
   folder: string;
   state: DownloadState;
@@ -815,6 +818,8 @@ export interface SidecarStatusDto {
   version?: string | null;
   license_disclosure: string;
   managed_install: boolean;
+  /** Not in use yet, but a package manager has put it here. */
+  found_path?: string | null;
   minimum_version?: string | null;
   below_minimum: boolean;
   previous_version?: string | null;

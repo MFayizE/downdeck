@@ -12,6 +12,7 @@ export const mockActions = () =>
     again: vi.fn(),
     open: vi.fn(),
     reveal: vi.fn(),
+    startTorrent: vi.fn(),
     refresh: vi.fn(),
     relink: vi.fn(),
     handOff: vi.fn(),

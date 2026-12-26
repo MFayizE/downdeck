@@ -25,7 +25,11 @@
   <p class="hint" id={`${uid}-text`}>{HELPERS_NOTE}</p>
   <HelperChoice {pick} />
   {#snippet footer()}
-    <button type="button" class="btn" data-autofocus onclick={onDecline}>Not now</button>
-    <button type="submit" class="btn primary" disabled={pick.names.length === 0}>{pick.action}</button>
+    {#if helpers.missing.length > 0}
+      <button type="button" class="btn" data-autofocus onclick={onDecline}>Not now</button>
+      <button type="submit" class="btn primary" disabled={pick.names.length === 0}>{pick.action}</button>
+    {:else}
+      <button type="button" class="btn" data-autofocus onclick={onDecline}>Close</button>
+    {/if}
   {/snippet}
 </Dialog>

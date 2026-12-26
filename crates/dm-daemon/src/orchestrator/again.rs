@@ -114,6 +114,7 @@ impl DownloadManager {
             selected_files: desc.selected_files,
             allow_lan_peers: desc.allow_lan_peers,
             allow_private_network: desc.allow_private_network,
+            ..TorrentChoice::default()
         };
         let torrent = NewTorrent::from_payload(payload, desc.is_magnet)?;
         let new = self

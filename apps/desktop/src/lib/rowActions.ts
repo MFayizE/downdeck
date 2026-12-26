@@ -13,6 +13,7 @@ import {
   canRelink,
   canResume,
   canStartAgain,
+  canStartTorrent,
   loginSite,
 } from "./rowState";
 import { isShared } from "./torrents";
@@ -27,6 +28,8 @@ export interface RowActions {
   /** Loads complete or cancelled ones once more. */
   again: (ids: string[]) => void;
   open: (id: string) => void;
+  /** Loads what this torrent file describes. */
+  startTorrent: (id: string) => void;
   reveal: (id: string) => void;
   refresh: (row: DownloadRow) => void;
   relink: (row: DownloadRow) => void;
@@ -63,6 +66,7 @@ export interface Work {
 
 export type CommandId =
   | "open"
+  | "startTorrent"
   | "reveal"
   | "extract"
   | "skip"
@@ -136,6 +140,8 @@ export function commandsFor(
   const queueable = work.queues.length > 0 ? rows.filter(canQueue) : [];
   const pausable = rows.filter(canPause);
 
+  const files = one.filter(canStartTorrent);
+  add("startTorrent", "Start torrent", "torrent", files, each((r) => actions.startTorrent(r.id)));
   add("open", "Open#", "external", openable, each((r) => actions.open(r.id)));
   add("reveal", "Show in folder", "folder", openable, each((r) => actions.reveal(r.id)));
   add("extract", `Extract#${later}…`, "extract", archives, actions.extract);

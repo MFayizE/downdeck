@@ -2,9 +2,10 @@ import { defineBackground } from "wxt/utils/define-background";
 import { browser } from "wxt/browser";
 import { NOT_DONE } from "../src/lib/ask";
 import { badgeTitle, computeBadge, type BadgeMark } from "../src/lib/badge";
-import { classify, parseHttpUrl } from "../src/lib/classify";
+import { classify, parseHttpUrl, parseMagnet } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
 import { readConsentedHeaders } from "../src/lib/credentials";
+import { TOO_OLD_FOR_MAGNETS } from "../src/lib/failure";
 import { reloadIfOutdated } from "../src/lib/freshCode";
 import { executeHandoff } from "../src/lib/handoff";
 import { sendLinkGrabberBatches, type GrabberItem } from "../src/lib/linkgrabber";
@@ -901,29 +902,40 @@ async function enqueueContextMenuUrl(
   tabId: number,
   forceCreds: boolean,
 ): Promise<void> {
+  const note = async (failed?: string): Promise<void> => {
+    void updateBadge(failed === undefined ? "ok" : "error");
+    const outcome = failed === undefined ? "committed" : "fail_open";
+    await appendLog({ ts: Date.now(), outcome, reason: failed ?? "menu", fromMenu: true });
+  };
+  const magnet = parseMagnet(rawUrl);
   const parsed = parseHttpUrl(rawUrl);
-  if (!parsed) {
-    void updateBadge("error");
+  if (!magnet && !parsed) {
+    await note(/^(https?|magnet):/i.test(rawUrl) ? "invalid_url" : "unsupported_scheme");
     return;
   }
-  const host = parsed.hostname.toLowerCase();
-  const settings = await loadSettings();
-  const creds = await readHeadersHelper(
-    parsed.href,
-    host,
-    { id: -1, url: parsed.href },
-    tabId,
-    settings,
-    forceCreds,
-  );
-  const item: Record<string, unknown> = {
-    url: parsed.href,
-    consent: creds.consent,
+  // Nothing of the page goes with a magnet link: it leads to strangers and not to a site.
+  let item: Record<string, unknown> = {
+    url: magnet?.href,
+    consent: { cookies: false, authorization: false },
   };
-  const safeRef = validateRefreshReferrer(referrer);
-  if (safeRef) item.referrer = safeRef;
-  if (creds.headers && Object.keys(creds.headers).length > 0) {
-    item.headers = creds.headers;
+  let name = magnet?.name || "Magnet link";
+  if (parsed) {
+    const host = parsed.hostname.toLowerCase();
+    const creds = await readHeadersHelper(
+      parsed.href,
+      host,
+      { id: -1, url: parsed.href },
+      tabId,
+      await loadSettings(),
+      forceCreds,
+    );
+    item = { url: parsed.href, consent: creds.consent };
+    const safeRef = validateRefreshReferrer(referrer);
+    if (safeRef) item.referrer = safeRef;
+    if (creds.headers && Object.keys(creds.headers).length > 0) {
+      item.headers = creds.headers;
+    }
+    name = parsed.pathname.split("/").pop() || host;
   }
   try {
     const reply = await requestStarting(
@@ -939,17 +951,19 @@ async function enqueueContextMenuUrl(
       if (first.id) {
         await appendRecent({
           id: first.id,
-          filename: parsed.pathname.split("/").pop() || host,
+          filename: name,
           state: first.state ?? "Running",
           ts: Date.now(),
         });
       }
-      void updateBadge("ok");
+      await note();
     } else {
-      void updateBadge("error");
+      const rejected = Array.isArray(reply.rejected) ? reply.rejected : [];
+      const code = (rejected[0] as { code?: string } | undefined)?.code ?? "daemon_error";
+      await note(magnet && code === "unsupported_scheme" ? TOO_OLD_FOR_MAGNETS : code);
     }
-  } catch {
-    void updateBadge("error");
+  } catch (error) {
+    await note(error instanceof NativeClientError ? error.code : "host_error");
   }
 }
 
@@ -1115,7 +1129,10 @@ export default defineBackground(() => {
     const tabId = tab?.id ?? -1;
     if (info.menuItemId === MENU_DOWNLOAD) {
       const target = info.linkUrl ?? info.srcUrl;
-      if (target) void enqueueContextMenuUrl(target, info.pageUrl, tabId, false);
+      if (!info.linkUrl && info.mediaType === "video" && !/^https?:/i.test(target ?? "")) {
+        // The page puts this video together itself, so it has no address. The list may have one.
+        openStreamPicker(tab);
+      } else if (target) void enqueueContextMenuUrl(target, info.pageUrl, tabId, false);
     } else if (info.menuItemId === MENU_DOWNLOAD_CREDS) {
       if (info.linkUrl) void enqueueContextMenuUrl(info.linkUrl, info.pageUrl, tabId, true);
     } else if (info.menuItemId === MENU_CAPTURE_PAGE && tabId >= 0) {

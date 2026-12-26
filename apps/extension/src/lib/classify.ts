@@ -27,6 +27,32 @@ export function parseHttpUrl(raw: string): URL | null {
   }
 }
 
+export interface Magnet {
+  href: string;
+  hash: string;
+  /** What the link calls the torrent, or an empty text. */
+  name: string;
+}
+
+/** A magnet link that names a torrent, or `null`. Downdeck reads the rest of it. */
+export function parseMagnet(raw: string): Magnet | null {
+  if (!raw || raw.length > 8192 || /[\s\p{Cc}]/u.test(raw)) return null;
+  let link: URL;
+  try {
+    link = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (link.protocol !== "magnet:") return null;
+  for (const [key, value] of link.searchParams) {
+    const hash = /^xt(\.\d+)?$/.test(key) ? /^urn:btih:([a-z0-9]+)$/i.exec(value)?.[1] : undefined;
+    if (!hash) continue;
+    const name = (link.searchParams.get("dn") ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+    return { href: link.href, hash: hash.toLowerCase(), name: name.slice(0, 255) };
+  }
+  return null;
+}
+
 export function extractExtension(rawUrl: string, filename?: string): string {
   if (filename) {
     const base = filename.split(/[/\\]/).pop() ?? "";

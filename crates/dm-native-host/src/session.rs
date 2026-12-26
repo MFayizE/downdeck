@@ -845,13 +845,14 @@ impl SessionState {
 
         for (idx, item) in items.into_iter().enumerate() {
             let index = u32::try_from(idx).unwrap_or(u32::MAX);
-            let valid = match item.validate() {
+            let valid = match item.validate(source) {
                 Ok(v) => v,
                 Err(code) => {
                     rejected.push(Rejected { index, code });
                     continue;
                 }
             };
+            let is_magnet = valid.is_magnet;
             dropped_headers = dropped_headers.saturating_add(valid.dropped_headers);
             let expected = valid.expected.clone();
             let req = build_enqueue_request(valid, client_tag, paused);
@@ -881,9 +882,9 @@ impl SessionState {
                 Err(IpcError::DaemonUnavailable(_) | IpcError::Unauthorized(_)) => {
                     return self.send_err(Some(rid), ErrorCode::DaemonOffline).await;
                 }
-                Err(_) => rejected.push(Rejected {
+                Err(err) => rejected.push(Rejected {
                     index,
-                    code: ErrorCode::DaemonError,
+                    code: rejection(&err, is_magnet),
                 }),
             }
         }
@@ -1447,6 +1448,15 @@ fn inspection_reply(rid: u32, resp: StreamInspectResponse) -> InspectStreamOk {
     }
 }
 
+/// Two answers to a magnet link have a reason that the user can do something with.
+fn rejection(err: &IpcError, is_magnet: bool) -> ErrorCode {
+    match err {
+        IpcError::Api { status: 409, .. } if is_magnet => ErrorCode::AlreadyAdded,
+        IpcError::Api { status: 400, .. } if is_magnet => ErrorCode::InvalidUrl,
+        _ => ErrorCode::DaemonError,
+    }
+}
+
 fn build_enqueue_request(
     valid: crate::protocol::ValidatedItem,
     client_tag: &str,
@@ -1960,6 +1970,16 @@ mod tests {
                     return Err(IpcError::DaemonUnavailable("down".to_owned()));
                 }
                 self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
+                for (part, status) in [("dn=twice", 409), ("dn=unreadable", 400)] {
+                    if url.contains(part) {
+                        return Err(IpcError::Api {
+                            status,
+                            code: DaemonErrCode::Conflict,
+                            message: String::new(),
+                            retryable: false,
+                        });
+                    }
+                }
                 let mut detail = make_detail(&id, state, dl, None);
                 detail.summary.original_url = url;
                 self.downloads.lock().unwrap().insert(id.clone(), detail);
@@ -2408,6 +2428,35 @@ mod tests {
         let (_, out) = run_frames(Arc::clone(&api), &[&enqueue(1, "context_menu")]).await;
         assert_eq!(out[0]["accepted"][0]["state"], "Queued", "{}", out[0]);
         assert_eq!(api.looks.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_magnet_link_is_taken_only_when_the_user_chose_it() {
+        const HASH: &str = "xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let enqueue = |source: &str, more: &str| {
+            format!(
+                r#"{{"v":1,"rid":1,"op":"enqueue","source":"{source}","items":[{{"url":"magnet:?{HASH}{more}","consent":{{"cookies":false,"authorization":false}}}}]}}"#
+            )
+        };
+        for (source, more, answer) in [
+            ("context_menu", "", None),
+            ("linkgrabber", "", None),
+            ("intercept", "", Some("unsupported_scheme")),
+            ("stream_sniffer", "", Some("unsupported_scheme")),
+            ("context_menu", "&dn=twice", Some("already_added")),
+            ("context_menu", "&dn=unreadable", Some("invalid_url")),
+        ] {
+            let api = Arc::new(MockDaemon::new());
+            let (_, out) = run_frames(Arc::clone(&api), &[&enqueue(source, more)]).await;
+            let accepted = out[0]["accepted"].as_array().unwrap().len();
+            assert_eq!(accepted, usize::from(answer.is_none()), "{}", out[0]);
+            let code = out[0]["rejected"][0]["code"].as_str();
+            assert_eq!(code, answer, "{source} {more}");
+        }
+        // The same answer to a web link keeps its meaning.
+        let web = r#"{"v":1,"rid":1,"op":"enqueue","source":"context_menu","items":[{"url":"https://a.test/?dn=twice","consent":{"cookies":false,"authorization":false}}]}"#;
+        let (_, out) = run_frames(Arc::new(MockDaemon::new()), &[web]).await;
+        assert_eq!(out[0]["rejected"][0]["code"], "daemon_error");
     }
 
     #[tokio::test]

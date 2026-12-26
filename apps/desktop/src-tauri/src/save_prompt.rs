@@ -88,7 +88,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, download: &DownloadDetail) {
     };
     state.save_prompt.add(&download.summary.id);
     let _ = app.emit(CHANGED_EVENT, ());
-    let archive = is_archive(&download.summary.filename);
+    // A torrent is not extracted: what it brought is shared as it is.
+    let archive = download.summary.torrent.is_none() && is_archive(&download.summary.filename);
     if crate::window::create_save_window(app, archive).is_err() {
         crate::progress_window::follow(app, state.save_prompt.clear());
     }
@@ -120,6 +121,9 @@ pub fn forget<R: Runtime>(app: &AppHandle<R>, id: &str) {
 pub struct SaveItemView {
     pub id: String,
     pub filename: String,
+    /// It keeps the names of its files, so only the folder can be chosen.
+    pub torrent: bool,
+    /// Empty for a torrent.
     pub site: String,
     pub folder: String,
     pub state: DownloadState,
@@ -129,9 +133,12 @@ pub struct SaveItemView {
 
 impl From<DownloadSummary> for SaveItemView {
     fn from(summary: DownloadSummary) -> Self {
+        let torrent = summary.torrent.is_some();
         Self {
+            torrent,
             site: url::Url::parse(&summary.original_url)
                 .ok()
+                .filter(|_| !torrent)
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_default(),
             id: summary.id,
@@ -247,7 +254,8 @@ pub async fn finish(state: &AppState, args: FinishSaveArgs) -> Result<(), Comman
             continue;
         }
         let now = look_up(state, id).await?;
-        let renamed = item.filename.trim() != now.filename;
+        // The name of a torrent may have become known while the window was open.
+        let renamed = now.torrent.is_none() && item.filename.trim() != now.filename;
         if folder.is_some() || renamed {
             let name = if renamed {
                 validate_filename(&item.filename)?

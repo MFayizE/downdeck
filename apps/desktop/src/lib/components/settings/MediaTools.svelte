@@ -92,7 +92,7 @@
   </span>
   {#if helpers.loading}
     <span class="badge">Getting {helpers.loading.label}…</span>
-  {:else if helpers.missing.length > 0}
+  {:else if rows.length > 0 && !helpers.complete}
     <button type="button" class="btn primary" disabled={task.busy} onclick={() => (setupOpen = true)}>
       Set up…
     </button>

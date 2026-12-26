@@ -53,9 +53,9 @@ impl fmt::Display for ValidationError {
             }
             Self::InvalidUrl => f.write_str("not a valid absolute URL"),
             Self::UnsupportedScheme => f.write_str("only http and https URLs are supported"),
-            Self::UnsupportedDownloadScheme => {
-                f.write_str("only http, https, sftp, ftps, ftp, s3, hf and gh links are supported")
-            }
+            Self::UnsupportedDownloadScheme => f.write_str(
+                "only http, https, magnet, sftp, ftps, ftp, s3, hf and gh links are supported",
+            ),
             Self::InvalidDownloadId => f.write_str("not a valid download id"),
             Self::InvalidFilename => {
                 f.write_str("the file name must not contain a folder or a reserved character")
@@ -76,8 +76,19 @@ pub fn validate_url(raw: &str) -> Result<String, ValidationError> {
     parse_link(raw, &["http", "https"], ValidationError::UnsupportedScheme)
 }
 
+/// Validates a link that comes from another program: an address of the web, or a magnet link.
+pub fn validate_offered_link(raw: &str) -> Result<String, ValidationError> {
+    parse_link(
+        raw,
+        &["http", "https", "magnet"],
+        ValidationError::UnsupportedDownloadScheme,
+    )
+}
+
 /// Schemes of the links that the daemon can download from.
-const DOWNLOAD_SCHEMES: [&str; 8] = ["http", "https", "sftp", "ftps", "ftp", "s3", "hf", "gh"];
+const DOWNLOAD_SCHEMES: [&str; 9] = [
+    "http", "https", "magnet", "sftp", "ftps", "ftp", "s3", "hf", "gh",
+];
 
 /// Validates a link that the user wants to download.
 pub fn validate_download_link(raw: &str) -> Result<String, ValidationError> {
@@ -109,10 +120,27 @@ fn parse_link(
     if !schemes.contains(&parsed.scheme()) {
         return Err(other_scheme);
     }
-    if parsed.host_str().is_none_or(str::is_empty) {
+    let leads_somewhere = if parsed.scheme() == "magnet" {
+        names_a_torrent(&parsed)
+    } else {
+        parsed.host_str().is_some_and(|host| !host.is_empty())
+    };
+    if !leads_somewhere {
         return Err(ValidationError::InvalidUrl);
     }
     Ok(parsed.into())
+}
+
+/// The daemon reads the hash itself. Other kinds of magnet links have none of a torrent.
+fn names_a_torrent(magnet: &Url) -> bool {
+    const KIND: &str = "urn:btih:";
+    magnet.query_pairs().any(|(key, value)| {
+        (key == "xt" || key.starts_with("xt."))
+            && value.len() > KIND.len()
+            && value
+                .get(..KIND.len())
+                .is_some_and(|kind| kind.eq_ignore_ascii_case(KIND))
+    })
 }
 
 /// Validates a download id. The daemon issues UUIDv7 strings (`8-4-4-4-12` hex), so anything else
@@ -204,6 +232,7 @@ mod tests {
             "s3://bucket/key",
             "hf://org/repo/file",
             "gh://org/repo/tag/asset",
+            "magnet:?xt=urn:btih:00&dn=A%20name",
         ] {
             assert_eq!(validate_download_link(good).as_deref(), Ok(good));
         }
@@ -211,7 +240,6 @@ mod tests {
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,1",
-            "magnet:?xt=urn:btih:00",
         ] {
             assert_eq!(
                 validate_download_link(bad),
@@ -220,6 +248,26 @@ mod tests {
             );
         }
         assert!(validate_download_link("sftp://exa mple.com/x").is_err());
+    }
+
+    #[test]
+    fn a_magnet_link_has_to_name_a_torrent() {
+        for good in ["MAGNET:?xt=URN:BTIH:00", "magnet:?dn=x&xt.1=urn:btih:00"] {
+            assert!(validate_offered_link(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "magnet:",
+            "magnet:?dn=x",
+            "magnet:?xt=urn:btih:",
+            "magnet:?xt=urn:sha1:00",
+        ] {
+            let refused = validate_offered_link(bad);
+            assert_eq!(refused, Err(ValidationError::InvalidUrl), "{bad}");
+        }
+        assert!(validate_offered_link("https://example.com/x").is_ok());
+        assert!(validate_offered_link("sftp://example.com/x").is_err());
+        // Where only an address of the web makes sense, it stays the only one.
+        assert!(validate_url("magnet:?xt=urn:btih:00").is_err());
     }
 
     #[test]

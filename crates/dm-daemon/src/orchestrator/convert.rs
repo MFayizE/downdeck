@@ -140,7 +140,7 @@ impl DownloadManager {
             return Err(refused("the end must be after the start"));
         }
         let known = self.postproc.processor.sidecars.load_manifest();
-        if !known.is_ok_and(|programs| programs.entries.contains_key(&SidecarKind::Ffmpeg)) {
+        if !known.is_ok_and(|programs| programs.has(SidecarKind::Ffmpeg)) {
             return Err(refused(NO_FFMPEG));
         }
         let (stem, ext) = new_name(&file, recipe);

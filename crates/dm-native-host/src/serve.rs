@@ -78,10 +78,12 @@ async fn respond<W: AsyncWrite + Unpin>(
             };
             send(writer, &ok).await
         }
-        Request::Enqueue { rid, items, .. } => {
+        Request::Enqueue {
+            rid, source, items, ..
+        } => {
             // Exercise full item validation so input errors are reported precisely even now.
             for item in items {
-                if let Err(code) = item.validate() {
+                if let Err(code) = item.validate(*source) {
                     return send(writer, &ErrorFrame::new(Some(*rid), code)).await;
                 }
             }

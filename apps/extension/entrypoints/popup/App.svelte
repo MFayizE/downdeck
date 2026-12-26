@@ -313,7 +313,8 @@
 
     {#if lastFailure}
       <p class="hint">
-        The browser kept the last download. {whyKept(lastFailure.reason)}
+        {lastFailure.fromMenu ? "The last link was not added." : "The browser kept the last download."}
+        {whyKept(lastFailure.reason)}
         {lastFailure.duplicatePossible ? "Downdeck may have it too." : ""}
       </p>
     {/if}

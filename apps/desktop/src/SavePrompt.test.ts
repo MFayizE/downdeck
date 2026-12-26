@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 const film = {
   id: "a",
   filename: "film.mp4",
+  torrent: false,
   site: "videos.example.com",
   folder: "D:\\Downloads",
   state: "Running",
@@ -62,6 +63,33 @@ describe("the window that asks where to save", () => {
         args: {
           items: [{ id: "a", filename: "holiday.mp4" }],
           folder: { recent: 1 },
+          stopAsking: false,
+        },
+      },
+    ]);
+  });
+
+  it("asks only for the folder of a torrent", async () => {
+    const torrent = { ...film, filename: "Films.zip", torrent: true, site: "", totalBytes: null, downloadedBytes: 0 };
+    answers.get_save_prompt = {
+      items: [torrent],
+      recentFolders: ["D:\\Films"],
+      autoExtract: true,
+      theme: "dark",
+    };
+    render(SavePrompt);
+    const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name of the torrent" });
+    expect([name.value, name.readOnly]).toEqual(["Films.zip", true]);
+    expect(screen.getByText("Torrent")).toBeTruthy();
+    expect(screen.getByText("Looking for peers…")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Extract when done" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "D:\\Films" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(sent("finish_save_prompt")).toEqual([
+      {
+        args: {
+          items: [{ id: "a", filename: "Films.zip" }],
+          folder: { recent: 0 },
           stopAsking: false,
         },
       },

@@ -54,7 +54,9 @@ use uuid::Uuid;
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 mod torrents;
-pub use torrents::{NewTorrent, News, TORRENT_ORIGIN, TorrentChoice, TorrentRun, inner_folders};
+pub use torrents::{
+    NewTorrent, News, TORRENT_ORIGIN, TorrentChoice, TorrentRun, inner_folders, refuse_existing,
+};
 
 pub const NETWORK_SETTINGS_DB_KEY: &str = "network_settings_v1";
 

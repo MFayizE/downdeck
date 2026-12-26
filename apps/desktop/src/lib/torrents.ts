@@ -11,6 +11,12 @@ const WORK: Partial<Record<string, string>> = {
   fetching_details: "Fetching details",
 };
 
+/** What leads others to the same download. The made-up address of a torrent leads nowhere. */
+export function linkOf({ url, filename }: Pick<DownloadRow, "url" | "filename">): string {
+  const hash = /^https:\/\/torrent\.local\/([\da-z]+)$/i.exec(url)?.[1];
+  return hash ? `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(filename)}` : url;
+}
+
 /** What a torrent does, when it is something else than loading. */
 export function torrentWork({ state, torrent }: Row): string | undefined {
   if (state === "Completed") return torrent?.activity === "sharing" ? "Sharing" : undefined;

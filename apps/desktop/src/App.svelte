@@ -43,6 +43,7 @@
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
   import { applyTheme } from "./lib/theme";
+  import { linkOf } from "./lib/torrents";
   import type {
     DiskSpaceView,
     DownloadRow,
@@ -257,6 +258,15 @@
         // The file may be gone, and then the list says so.
         void deck.refresh();
       }),
+    startTorrent: async (id) => {
+      const started = await notices.attempt(
+        api.startTorrentFile(id),
+        "The torrent could not be added.",
+      );
+      if (!started) return;
+      notices.show("Torrent added.", "ok");
+      void deck.refresh();
+    },
     reveal: (id) =>
       void notices.attempt(api.revealInFolder(id), "Could not show the file in its folder."),
     refresh: (row) => (refreshRow = row),
@@ -273,7 +283,7 @@
     signIn: (rows) => (signInRows = rows),
     copyUrls: (rows) =>
       void notices.copy(
-        rows.map((r) => r.url).join("\n"),
+        rows.map(linkOf).join("\n"),
         rows.length === 1 ? "Copied URL" : `Copied ${rows.length} URLs`,
       ),
     cancel: (ids) => void deck.cancel(ids),
@@ -369,6 +379,12 @@
 
   /** Where a browser cannot be asked, the settings say why. */
   const checkBrowsers = () => links.load().catch(() => {});
+
+  /** The user may have set something up in another window meanwhile. */
+  function lookAgain() {
+    void checkBrowsers();
+    if (helpers.rows.length > 0 && !helpers.complete && !helpers.busy) void helpers.load().catch(() => {});
+  }
 
   /** Loads the helpers that the user ticked in the installer. */
   async function checkHelpers() {
@@ -467,7 +483,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={() => void checkBrowsers()} />
+<svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={lookAgain} />
 
 <div class="shell">
   <div class="window">
@@ -535,7 +551,7 @@
             <EmptyDeck
               firstRun={!prefs.firstRunDismissed}
               {setup}
-              helpersReady={helpers.parts.length > 0 && helpers.missing.length === 0}
+              helpersReady={helpers.complete}
               onAdd={() => openAdd()}
               onConnectBrowser={() => (settingsAt = "extension")}
               onChooseFolder={() => void chooseDefaultFolder()}

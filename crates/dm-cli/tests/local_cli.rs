@@ -248,6 +248,21 @@ fn download(local: &Local, body: &'static str) -> (String, PathBuf) {
     (id, folder.join("setup.bin"))
 }
 
+/// Waits until the list has `count` downloads and all of them are complete.
+fn wait_until_complete(local: &Local, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let (_, listed) = run(local.downdeck(&["list", "--json"]));
+        let json: serde_json::Value = serde_json::from_str(listed.trim()).expect("list");
+        let items = json["items"].as_array().expect("items");
+        if items.len() == count && items.iter().all(|item| item["state"] == "Completed") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "not complete: {listed}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_download_leaves_the_list_with_or_without_its_file() {
     let Some(local) = Local::start() else { return };
@@ -260,11 +275,17 @@ fn a_download_leaves_the_list_with_or_without_its_file() {
     let (id, file) = download(&local, "content");
     let (out, all) = run(local.downdeck(&["resume", &id, "--restart"]));
     assert!(out.status.success(), "{all}");
+    // That is a download of its own. Without the wait, it could take the name that is free after
+    // the first file is gone.
+    let second = file.with_file_name("setup (1).bin");
+    wait_until_complete(&local, 2);
+    assert!(second.exists());
     let (out, all) = run(local.downdeck(&["remove", &id, "--trash", "--delete-files"]));
     assert_eq!(code(&out), 2, "one or the other: {all}");
     let (out, all) = run(local.downdeck(&["remove", &id, "--delete-files"]));
     assert!(out.status.success(), "{all}");
     assert!(!file.exists());
+    assert!(second.exists(), "the file of the other download stays");
     let (out, all) = run(local.downdeck(&["remove", &id]));
     assert_eq!(code(&out), 1, "it is gone: {all}");
 }

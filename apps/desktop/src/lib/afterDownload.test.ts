@@ -128,6 +128,15 @@ describe("what can be done with a download", () => {
     expect(labels([row({ url: "metalink://film.mkv" })])).not.toContain("Download again");
   });
 
+  it("offers to start the torrent of a torrent file that is there", () => {
+    const file = row({ filename: "Film.TORRENT" });
+    expect(labels([file])).toContain("Start torrent");
+    expect(labels([{ ...file, filePresence: "Missing" }])).not.toContain("Start torrent");
+    expect(labels([{ ...file, ...loading }])).not.toContain("Start torrent");
+    expect(labels([{ ...file, category: "torrent" }])).not.toContain("Start torrent");
+    expect(labels([row()])).not.toContain("Start torrent");
+  });
+
   it("offers the queues only when there are some", () => {
     expect(labels([row(loading)]).join()).not.toContain("queue");
     expect(labels([row(loading)], noWork({ queues: [night] }))).toContain("Move to queue…");

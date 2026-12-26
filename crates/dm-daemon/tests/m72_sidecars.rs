@@ -131,6 +131,8 @@ async fn the_routes_refuse_what_the_app_must_not_do() {
         400,
         "official release",
     );
+    #[cfg(not(windows))]
+    the_copy_of_a_package_manager_needs_a_yes(&client).await;
     refused_with(client.check_sidecar_update("node").await, 400, "approve");
     refused_with(client.rollback_sidecar("deno").await, 404, "no previous");
     assert!(client.rollback_sidecar("../deno").await.is_err());
@@ -147,6 +149,28 @@ async fn the_routes_refuse_what_the_app_must_not_do() {
         "node",
     );
     assert!(!status(&client, "node").await.installed);
+}
+
+/// Whether there is one depends on the computer, so both cases are right.
+#[cfg(not(windows))]
+async fn the_copy_of_a_package_manager_needs_a_yes(client: &IpcClient) {
+    let before = status(client, "ffmpeg").await;
+    assert!(!before.installed && !before.managed_install);
+    let mut request = install(None);
+    request.license_accepted = false;
+    refused_with(
+        client.install_sidecar("ffmpeg", &request).await,
+        400,
+        "license",
+    );
+    request.license_accepted = true;
+    let answer = client.install_sidecar("ffmpeg", &request).await;
+    let Some(found) = before.found_path else {
+        return refused_with(answer, 400, "package manager");
+    };
+    let now = answer.expect("take the copy into use");
+    assert!(now.installed && now.version.is_some(), "{now:?}");
+    assert_eq!((now.path, now.found_path), (Some(found), None));
 }
 
 fn data_dir(portable: &Path) -> PathBuf {

@@ -43,7 +43,7 @@
     if (!ws.canControl) return;
     const params = new URLSearchParams(location.search);
     const candidate = [params.get("url"), params.get("text")]
-      .flatMap((v) => (v ? (v.match(/https?:\/\/\S+/gi) ?? []) : []))
+      .flatMap((v) => (v ? (v.match(/https?:\/\/\S+|magnet:\?\S+/gi) ?? []) : []))
       .find(Boolean);
     if (candidate) {
       sharedUrl = candidate;

@@ -159,8 +159,8 @@ fn has_failed(download: &DownloadDetail) -> bool {
     )
 }
 
-/// The browser can take back only what has no data yet. It cannot take back a video, and yt-dlp needs a
-/// while to read the page.
+/// The browser can take back only what has no data yet. It cannot take back a video or a torrent, and
+/// both need a while: yt-dlp reads the page, and a magnet link has to be looked up.
 fn stays(download: &DownloadDetail) -> bool {
     let has = |wanted: &[&str]| {
         download
@@ -168,7 +168,9 @@ fn stays(download: &DownloadDetail) -> bool {
             .iter()
             .any(|tag| wanted.contains(&tag.as_str()))
     };
-    !is_from_browser(download) || download.summary.downloaded_bytes > 0 || has(&["media", "stream"])
+    !is_from_browser(download)
+        || download.summary.downloaded_bytes > 0
+        || has(&["media", "stream", "torrent"])
 }
 
 fn is_from_browser(download: &DownloadDetail) -> bool {

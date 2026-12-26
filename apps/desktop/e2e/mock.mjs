@@ -307,7 +307,7 @@ export function mockTauri(options) {
       { name: "deno", managed_install: true, installed: options.helpers === "ready" },
       { name: "node" },
       options.helpers === "none"
-        ? { name: "ffmpeg", managed_install: true }
+        ? { name: "ffmpeg", managed_install: !options.packages, found_path: options.packages?.ffmpeg }
         : { name: "ffmpeg", managed_install: true, installed: true, version: "9.1", path: "C:\\Tools\\ffmpeg.exe" },
     ].map((tool) => ({
       installed: false,
@@ -368,9 +368,10 @@ export function mockTauri(options) {
       },
     }),
     get_save_prompt: () => ({
-      items: (options.saveArchive ? rows.slice(5, 6) : rows.slice(0, 1)).map((r) => ({
+      items: (options.saveArchive ? rows.slice(5, 6) : options.saveTorrent ? rows.filter((r) => r.torrent).slice(0, 1) : rows.slice(0, 1)).map((r) => ({
         ...r,
-        site: "downloads.example.com",
+        torrent: r.category === "torrent",
+        site: r.category === "torrent" ? "" : "downloads.example.com",
         folder: r.destDir,
       })),
       recentFolders: ["D:\\Downloads", "D:\\Videos", "E:\\Work\\Projects"],

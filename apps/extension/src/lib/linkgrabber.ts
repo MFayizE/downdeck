@@ -1,6 +1,7 @@
-import { extractExtension, parseHttpUrl } from "./classify";
+import { extractExtension, parseHttpUrl, parseMagnet } from "./classify";
 import type { CollectedLink, CollectedTag } from "./collector";
 import { NativeClientError, type NativeReply } from "./nativePort";
+import { cleanTitle, fileNameHint } from "./streamPicker";
 
 export const LINKGRABBER_PAGE_SIZE = 200;
 export const LINKGRABBER_SEND_CHUNK = 200;
@@ -78,8 +79,13 @@ export interface BatchSendSummary {
   fatalError?: string;
 }
 
-/** Normalizes an http/https URL for deduplication (lowercase scheme/host, strip default port & #fragment). */
+/**
+ * What two links to the same thing have in common: the address in lower case without a default port and
+ * without the part after `#`. For a magnet link it is the hash of the torrent.
+ */
 export function normalizeDedupKey(rawUrl: string): string | null {
+  const magnet = parseMagnet(rawUrl);
+  if (magnet) return `magnet:${magnet.hash}`;
   const u = parseHttpUrl(rawUrl);
   if (!u) return null;
   u.protocol = u.protocol.toLowerCase();
@@ -128,6 +134,24 @@ export function dedupLinks(rawLinks: readonly CollectedLink[]): GrabberItem[] {
   for (const link of rawLinks) {
     const key = normalizeDedupKey(link.url);
     if (!key || seen.has(key)) continue;
+    const magnet = parseMagnet(link.url);
+    if (magnet) {
+      seen.add(key);
+      const text = link.text ?? "";
+      out.push({
+        id: `g-${out.length}`,
+        dedupKey: key,
+        // The whole link: the trackers in it help to find the torrent.
+        url: magnet.href,
+        host: "Torrent",
+        filename: magnet.name || text.slice(0, 256) || "Magnet link",
+        ext: "",
+        text: text.slice(0, 256),
+        tag: link.tag,
+        preset: "other",
+      });
+      continue;
+    }
     const parsed = parseHttpUrl(key);
     if (!parsed) continue;
     seen.add(key);
@@ -380,9 +404,12 @@ export async function sendLinkGrabberBatches(
         url: item.url,
         consent: { cookies: false, authorization: false },
       };
-      if (item.filename) entry.filename_hint = item.filename.slice(0, 255);
-      if (item.text) entry.title = item.text.slice(0, 256);
-      if (opts.includeCookies && deps.readCookiesForUrl) {
+      const isMagnet = parseMagnet(item.url) !== null;
+      const name = isMagnet ? undefined : fileNameHint(item.filename);
+      if (name) entry.filename_hint = name;
+      const title = cleanTitle(item.text);
+      if (title) entry.title = title;
+      if (opts.includeCookies && deps.readCookiesForUrl && !isMagnet) {
         try {
           const cookie = await deps.readCookiesForUrl(item.url, item.host);
           if (cookie) {
