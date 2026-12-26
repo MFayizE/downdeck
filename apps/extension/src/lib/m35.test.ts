@@ -21,7 +21,7 @@ import {
   REFRESH_ARM_TTL_MS,
   validateRefreshReferrer,
 } from "./smartRefresh";
-import type { CapturePayload } from "./collector";
+import { collectLinksFromDocument, type CapturePayload } from "./collector";
 
 const { storageSessionGet, storageSessionRemove, sendMessage } = vi.hoisted(() => ({
   storageSessionGet: vi.fn(),
@@ -65,6 +65,66 @@ describe("LinkGrabber pure logic (Task 5.2)", () => {
     expect(items).toHaveLength(2);
     expect(items[0]?.preset).toBe("archives");
     expect(items[1]?.preset).toBe("programs");
+  });
+
+  it("lists a torrent once, under the name in its link", async () => {
+    const hash = "0123456789abcdef0123456789ABCDEF01234567";
+    const link = `magnet:?xt=urn:btih:${hash}&dn=A%20name&tr=https%3A%2F%2Ft.example%2Fannounce`;
+    const items = dedupLinks([
+      { url: link, text: "Get it", tag: "a" },
+      { url: `magnet:?dn=Other&xt=urn:btih:${hash.toLowerCase()}`, text: "Mirror", tag: "a" },
+      { url: "magnet:?xt=urn:btih:ab", text: "", tag: "a" },
+      { url: "magnet:?dn=Nothing", text: "Bad", tag: "a" },
+    ]);
+    expect(items.map(({ url, host, filename }) => [url, host, filename])).toEqual([
+      [link, "Torrent", "A name"],
+      ["magnet:?xt=urn:btih:ab", "Torrent", "Magnet link"],
+    ]);
+    expect(await filterLinksFast(items, { preset: "all", search: "a name", includeExts: [], excludeExts: [] })).toHaveLength(1);
+
+    const sent: unknown[] = [];
+    const readCookiesForUrl = vi.fn(async () => "a=b");
+    await sendLinkGrabberBatches(
+      items,
+      { startPaused: false, includeCookies: true },
+      {
+        readCookiesForUrl,
+        request: async (_, payload) => {
+          sent.push(...(payload.items as unknown[]));
+          return { v: 1, rid: 1, ok: true, accepted: [], rejected: [] };
+        },
+      },
+    );
+    const consent = { cookies: false, authorization: false };
+    expect(sent).toEqual([{ url: link, consent, title: "Get it" }, { url: "magnet:?xt=urn:btih:ab", consent }]);
+    expect(readCookiesForUrl).not.toHaveBeenCalled();
+  });
+
+  it("finds the magnet links of a page", () => {
+    const link = "magnet:?dn=A&xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    const hrefs = [link, "magnet:?dn=Nothing", "mailto:a@b.test", "https://a.test/x"];
+    document.body.append(...hrefs.map((href) => Object.assign(document.createElement("a"), { href })));
+    const found = collectLinksFromDocument("page").links.map(({ url }) => url);
+    document.body.replaceChildren();
+    expect(found).toEqual([link, "https://a.test/x"]);
+  });
+
+  it("sends only names and titles that the connector takes", async () => {
+    // Its limits are in bytes: 512 for a title, 255 for a name.
+    const text = "\u6f22".repeat(256);
+    const sent: Array<{ title?: string; filename_hint?: string }> = [];
+    await sendLinkGrabberBatches(
+      [{ url: "https://a.test/x", host: "a.test", filename: "\u6f22".repeat(200), text }],
+      { startPaused: false, includeCookies: false },
+      {
+        request: async (_, payload) => {
+          sent.push(...(payload.items as typeof sent));
+          return { v: 1, rid: 1, ok: true, accepted: [], rejected: [] };
+        },
+      },
+    );
+    expect(new TextEncoder().encode(sent[0]?.title).length).toBeLessThanOrEqual(512);
+    expect(sent[0]).not.toHaveProperty("filename_hint");
   });
 
   it("filters by presets, include/exclude extensions, and text search", () => {

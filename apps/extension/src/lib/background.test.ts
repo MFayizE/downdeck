@@ -118,6 +118,7 @@ vi.mock("wxt/browser", () => ({
 const PAGE = { id: "ext", url: "https://example.com/watch", tab: { id: 7 } };
 const OWN = { id: "ext", url: "chrome-extension://ext/popup.html" };
 const FILE = "https://cdn.example.com/get/42";
+const MAGNET = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A%20name";
 const item = (over: Record<string, unknown> = {}) => ({
   id: 5,
   url: FILE,
@@ -487,6 +488,60 @@ describe("the start of Downdeck", () => {
       browser.contextMenus.onClicked.fire({ menuItemId: "downdeck_menu_download", linkUrl: FILE }, PAGE.tab);
       await vi.waitFor(() => expect(state.calls).toEqual(["enqueue", "start_daemon", "enqueue"]));
     }
+  });
+
+  it("comes with a magnet link, without anything of the page", async () => {
+    const { state, browser } = await start();
+    const sent: unknown[] = [];
+    state.allUrls = true;
+    state.host = (request) => {
+      if (request.op === "enqueue") sent.push(request.source, ...(request.items as unknown[]));
+      return takes("yes")(request);
+    };
+    for (const menuItemId of ["downdeck_menu_download", "downdeck_menu_download_creds"]) {
+      sent.length = 0;
+      browser.contextMenus.onClicked.fire({ menuItemId, linkUrl: MAGNET, pageUrl: PAGE.url }, PAGE.tab);
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent).toEqual(["context_menu", { url: MAGNET, consent: { cookies: false, authorization: false } }]);
+      await settle();
+    }
+    const snapshot = await send({ type: "get_snapshot" }, OWN);
+    expect(snapshot).toMatchObject({ recent: [{ id: "d1", filename: "A name" }], log: [{ outcome: "committed" }, {}] });
+  });
+
+  it.each([
+    [MAGNET, "already_added", "already_added"],
+    // A connector from before magnet links.
+    [MAGNET, "unsupported_scheme", "Downdeck is too old for magnet links. Update it."],
+    [FILE, "header_rejected", "header_rejected"],
+  ])("is followed by the reason when it is refused: %s %s", async (linkUrl, code, reason) => {
+    const { state, browser } = await start();
+    state.host = ({ op }) => (op === "enqueue" ? { accepted: [], rejected: [{ index: 0, code }] } : {});
+    browser.contextMenus.onClicked.fire({ menuItemId: "downdeck_menu_download", linkUrl }, PAGE.tab);
+    await vi.waitFor(async () =>
+      expect(await send({ type: "get_snapshot" }, OWN)).toMatchObject({
+        log: [{ outcome: "fail_open", reason, fromMenu: true }],
+      }),
+    );
+  });
+
+  it("does not send what Downdeck cannot load, and says so", async () => {
+    const { state, browser } = await start();
+    browser.contextMenus.onClicked.fire({ menuItemId: "downdeck_menu_download", linkUrl: "mailto:a@b.test" }, PAGE.tab);
+    await settle();
+    expect(state.calls).not.toContain("enqueue");
+    expect(await send({ type: "get_snapshot" }, OWN)).toMatchObject({
+      log: [{ outcome: "fail_open", reason: "unsupported_scheme", fromMenu: true }],
+    });
+  });
+
+  it("shows the list of videos for one without an address of its own", async () => {
+    const { state, browser } = await start();
+    const srcUrl = "blob:https://example.com/0123";
+    browser.contextMenus.onClicked.fire({ menuItemId: "downdeck_menu_download", mediaType: "video", srcUrl }, PAGE.tab);
+    await settle();
+    expect(state.calls).toContain("popup");
+    expect(state.calls).not.toContain("enqueue");
   });
 
   it("comes with the links of LinkGrabber", async () => {

@@ -95,6 +95,8 @@ export interface HandoffLogEntry {
   ts: number;
   outcome: "committed" | "fail_open";
   reason: string;
+  /** The user sent a link from the menu. The browser has nothing to keep then. */
+  fromMenu?: boolean;
   duplicatePossible?: boolean;
   authPromptHost?: string;
 }

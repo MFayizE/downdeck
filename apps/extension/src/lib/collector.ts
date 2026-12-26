@@ -55,6 +55,7 @@ export function collectLinksFromDocument(mode: "page" | "selection"): CapturePay
     }
     try {
       const parsed = new URL(raw);
+      if (parsed.protocol === "magnet:") return /[?&]xt(\.\d+)?=urn(:|%3a)btih(:|%3a)/i.test(raw);
       return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0;
     } catch {
       return false;

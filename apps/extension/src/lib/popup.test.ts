@@ -245,6 +245,17 @@ describe("Popup accessibility & controls", () => {
     await waitFor(() => expect(screen.getByRole(role, { name })).toHaveProperty("disabled", false));
   });
 
+  it("says that a link from the menu was not added", async () => {
+    sendMessage.mockImplementation(async () => ({
+      ...mockSnapshot,
+      log: [{ ts: 1, outcome: "fail_open", reason: "already_added", fromMenu: true }],
+    }));
+    render(PopupApp);
+    const text = (await screen.findByText(/The last link was not added\./)).textContent;
+    expect(text).toMatch(/in the list of Downdeck already/);
+    expect(text).not.toMatch(/browser kept/);
+  });
+
   it.each([
     ["host_error", /Something did not work in Downdeck\./],
     ["confirm_timeout", /did not start in time/],

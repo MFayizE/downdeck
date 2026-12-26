@@ -309,8 +309,18 @@ impl Request {
 
 impl Item {
     /// Applies URL/filename/header sanitization and the per-field length limits.
-    pub fn validate(&self) -> Result<ValidatedItem, ErrorCode> {
-        let url = sanitize::validate_url(&self.url).map_err(ErrorCode::from_sanitize)?;
+    ///
+    /// Only what the user chose may be a magnet link: one that a page starts by itself would make
+    /// this computer talk to strangers.
+    pub fn validate(&self, source: Source) -> Result<ValidatedItem, ErrorCode> {
+        let chosen = matches!(source, Source::ContextMenu | Source::Linkgrabber);
+        let is_magnet = chosen && sanitize::is_magnet(&self.url);
+        let url = if is_magnet {
+            sanitize::validate_magnet(&self.url)
+        } else {
+            sanitize::validate_url(&self.url)
+        };
+        let url = url.map_err(ErrorCode::from_sanitize)?;
         let referrer = self
             .referrer
             .as_deref()
@@ -334,16 +344,23 @@ impl Item {
         {
             return Err(ErrorCode::InvalidRequest);
         }
-        let headers = match &self.headers {
+        let mut headers = match &self.headers {
             Some(h) => sanitize::sanitize_headers(h, self.consent.into())
                 .map_err(ErrorCode::from_sanitize)?,
             None => sanitize::SanitizedHeaders::default(),
         };
+        if is_magnet {
+            // No server of a torrent may see what belongs to the page.
+            let unused = std::mem::take(&mut headers.headers).len();
+            headers.dropped += u32::try_from(unused).unwrap_or(u32::MAX);
+        }
         Ok(ValidatedItem {
+            is_magnet,
             url,
             referrer,
             title: self.title.clone(),
-            filename,
+            // The torrent names its files itself.
+            filename: filename.filter(|_| !is_magnet),
             headers: headers.headers,
             dropped_headers: headers.dropped,
             expected: ExpectedFile {
@@ -568,6 +585,7 @@ impl StreamItem {
 /// An [`Item`] after sanitization (what M3.2 will turn into an `EnqueueRequest`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedItem {
+    pub is_magnet: bool,
     pub url: String,
     pub referrer: Option<String>,
     pub title: Option<String>,
@@ -633,6 +651,7 @@ pub enum ErrorCode {
     TooManyItems,
     HeaderRejected,
     QueueFull,
+    AlreadyAdded,
     NotAbortable,
     DaemonOffline,
     DaemonError,
@@ -650,10 +669,11 @@ impl ErrorCode {
         match self {
             Self::InvalidRequest => "The request is not valid.",
             Self::InvalidUrl => "The URL is not valid.",
-            Self::UnsupportedScheme => "Only http and https URLs are supported.",
+            Self::UnsupportedScheme => "This kind of link is not supported.",
             Self::TooManyItems => "Too many items in one request.",
             Self::HeaderRejected => "A request header was rejected.",
             Self::QueueFull => "The download queue is full.",
+            Self::AlreadyAdded => "This torrent is in the list already.",
             Self::NotAbortable => "That download cannot be aborted.",
             Self::DaemonOffline => "The download daemon is not running.",
             Self::DaemonError => "The download daemon reported an error.",
@@ -1325,13 +1345,19 @@ mod tests {
                 authorization: false,
             },
         };
-        assert_eq!(bad_title.validate().unwrap_err(), ErrorCode::InvalidRequest);
+        assert_eq!(
+            bad_title.validate(Source::ContextMenu).unwrap_err(),
+            ErrorCode::InvalidRequest
+        );
         let bad_mime = Item {
             title: None,
             mime_hint: Some("application/octet-stream\r".to_owned()),
             ..bad_title
         };
-        assert_eq!(bad_mime.validate().unwrap_err(), ErrorCode::InvalidRequest);
+        assert_eq!(
+            bad_mime.validate(Source::ContextMenu).unwrap_err(),
+            ErrorCode::InvalidRequest
+        );
     }
 
     #[test]
@@ -1422,27 +1448,55 @@ mod tests {
                 authorization: false,
             },
         };
-        let v = item.validate().unwrap();
+        let v = item.validate(Source::ContextMenu).unwrap();
         assert_eq!(v.dropped_headers, 1);
         assert_eq!(v.headers.len(), 1);
+        assert!(!v.is_magnet);
+
+        let magnet = Item {
+            url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            ..item.clone()
+        };
+        for source in [Source::ContextMenu, Source::Linkgrabber] {
+            let v = magnet.validate(source).unwrap();
+            assert!(v.is_magnet && v.headers.is_empty() && v.filename.is_none());
+            assert_eq!((v.url.as_str(), v.dropped_headers), (&*magnet.url, 2));
+        }
+        for source in [Source::Intercept, Source::StreamSniffer] {
+            let refused = magnet.validate(source).unwrap_err();
+            assert_eq!(refused, ErrorCode::UnsupportedScheme);
+        }
+        let no_torrent = Item {
+            url: "magnet:?dn=Name".to_owned(),
+            ..item.clone()
+        };
+        let refused = no_torrent.validate(Source::ContextMenu).unwrap_err();
+        assert_eq!(refused, ErrorCode::InvalidUrl);
+
         let bad = Item {
             url: "file:///etc/passwd".to_owned(),
             ..item.clone()
         };
-        assert_eq!(bad.validate().unwrap_err(), ErrorCode::UnsupportedScheme);
+        assert_eq!(
+            bad.validate(Source::ContextMenu).unwrap_err(),
+            ErrorCode::UnsupportedScheme
+        );
         let bad_ref = Item {
             referrer: Some("javascript:alert(1)".to_owned()),
             ..item.clone()
         };
         assert_eq!(
-            bad_ref.validate().unwrap_err(),
+            bad_ref.validate(Source::ContextMenu).unwrap_err(),
             ErrorCode::UnsupportedScheme
         );
         let bad_name = Item {
             filename_hint: Some("../x".to_owned()),
             ..item
         };
-        assert_eq!(bad_name.validate().unwrap_err(), ErrorCode::InvalidRequest);
+        assert_eq!(
+            bad_name.validate(Source::ContextMenu).unwrap_err(),
+            ErrorCode::InvalidRequest
+        );
     }
 
     #[test]
@@ -1460,6 +1514,7 @@ mod tests {
             ErrorCode::TooManyItems,
             ErrorCode::HeaderRejected,
             ErrorCode::QueueFull,
+            ErrorCode::AlreadyAdded,
             ErrorCode::NotAbortable,
             ErrorCode::DaemonOffline,
             ErrorCode::DaemonError,

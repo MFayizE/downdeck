@@ -1,3 +1,6 @@
+/** For a connector from before magnet links. */
+export const TOO_OLD_FOR_MAGNETS = "Downdeck is too old for magnet links. Update it.";
+
 /** Why a download stayed in the browser, in words. Codes are for programs, not for people. */
 const WHY: Record<string, string> = {
   host_missing: "This browser is not connected to Downdeck.",
@@ -10,7 +13,8 @@ const WHY: Record<string, string> = {
   rate_limited: "Downdeck got too many requests at once.",
   too_many_items: "There were too many links at once.",
   invalid_url: "The address is not valid.",
-  unsupported_scheme: "Only http and https addresses work.",
+  unsupported_scheme: "Downdeck cannot load this kind of link.",
+  already_added: "This torrent is in the list of Downdeck already.",
   header_rejected: "Downdeck did not accept the login data of this site.",
   awaitingrefresh: "The site wants a login, or the link has expired.",
   failed: "Downdeck could not load the file.",
