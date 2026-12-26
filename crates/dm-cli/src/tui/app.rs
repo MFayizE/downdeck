@@ -477,18 +477,20 @@ impl TuiApp {
     }
 }
 
-/// `http` / `https` only; returns the trimmed URL or a short message.
+/// Links of the web and of torrents only; returns the trimmed link or a short message.
 pub fn validate_add_url(raw: &str) -> Result<String, &'static str> {
     let t = raw.trim();
     if t.is_empty() {
-        return Err("Enter a URL.");
+        return Err("Enter a link.");
     }
     match url::Url::parse(t) {
-        Ok(u) if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some() => {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {
             Ok(t.to_owned())
         }
-        Ok(_) => Err("Only http:// and https:// URLs can be added here."),
-        Err(_) => Err("That is not a valid URL."),
+        // The daemon says what is wrong with the rest of it.
+        Ok(u) if u.scheme() == "magnet" && u.query().is_some() => Ok(t.to_owned()),
+        Ok(_) => Err("Only web links and magnet links can be added here."),
+        Err(_) => Err("That is not a valid link."),
     }
 }
 
@@ -500,6 +502,8 @@ mod tests {
     fn add_url_validation() {
         assert!(validate_add_url("https://example.com/a.bin").is_ok());
         assert!(validate_add_url(" http://example.com ").is_ok());
+        let magnet = "magnet:?xt=urn:btih:x&dn=Name";
+        assert_eq!(validate_add_url(magnet).as_deref(), Ok(magnet));
         for bad in [
             "",
             "ftp://example.com/x",
@@ -507,7 +511,7 @@ mod tests {
             "javascript:alert(1)",
             "not a url",
             "https://",
-            "magnet:?xt=urn:btih:x",
+            "magnet:",
         ] {
             assert!(validate_add_url(bad).is_err(), "{bad}");
         }

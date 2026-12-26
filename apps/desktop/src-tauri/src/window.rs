@@ -19,7 +19,7 @@ use crate::ui_state::{
     BASKET_SIZE, EXTRACT_HEIGHT, MonitorRect, PROGRESS_FRAME, PROGRESS_HEIGHTS, PROGRESS_SIZE,
     SAVE_SIZE, corner, place_small, top_after_resize, validate_geometry,
 };
-use crate::validate::validate_url;
+use crate::validate::validate_offered_link;
 
 /// Label of the single main window (`tauri.conf.json` sets `"create": false`).
 pub const MAIN_LABEL: &str = "main";
@@ -53,13 +53,13 @@ pub fn is_allowed_navigation(url: &Url) -> bool {
     ) || (cfg!(debug_assertions) && target == ("http", Some("127.0.0.1"), Some(1420)))
 }
 
-/// Extracts valid download URLs from a forwarded `argv` (skipping `argv[0]`). Flags, files, and
-/// anything that is not an `http`/`https` URL of at most 8 KiB are dropped.
+/// Extracts the links from a forwarded `argv` (skipping `argv[0]`). Flags, files, and anything that
+/// is no `http`, `https` or magnet link of at most 8 KiB are dropped.
 #[must_use]
 pub fn validate_forwarded_args<S: AsRef<str>>(argv: &[S]) -> Vec<String> {
     argv.iter()
         .skip(1)
-        .filter_map(|arg| validate_url(arg.as_ref()).ok())
+        .filter_map(|arg| validate_offered_link(arg.as_ref()).ok())
         .collect()
 }
 
@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_args_keep_only_valid_http_urls() {
+    fn forwarded_args_keep_only_links() {
         let argv = [
             "C:\\Program Files\\downdeck-desktop.exe",
             "--portable",
@@ -747,13 +747,15 @@ mod tests {
             "javascript:alert(1)",
             "not a url",
             "http://cdn.example.org/b.zip",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
             "--url=https://example.com/c",
         ];
         assert_eq!(
             validate_forwarded_args(&argv),
             vec![
                 "https://example.com/a.iso".to_owned(),
-                "http://cdn.example.org/b.zip".to_owned()
+                "http://cdn.example.org/b.zip".to_owned(),
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned()
             ]
         );
         let huge = format!("https://example.com/{}", "a".repeat(9000));

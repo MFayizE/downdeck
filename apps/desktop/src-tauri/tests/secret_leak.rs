@@ -1057,7 +1057,8 @@ const M82_COMMANDS: [&str; 6] = [
 #[test]
 fn the_new_commands_accept_no_path_from_the_web_view() {
     use downdeck_desktop_lib::commands::{
-        EnqueueFileArgs, EnqueueStreamArgs, FolderChoice, InspectStreamArgs, VerifyReceiptArgs,
+        EnqueueFileArgs, EnqueueStreamArgs, EnqueueTorrentFileArgs, FolderChoice,
+        InspectStreamArgs, VerifyReceiptArgs,
     };
     use serde_json::{from_value, json};
 
@@ -1079,6 +1080,10 @@ fn the_new_commands_accept_no_path_from_the_web_view() {
             from_value::<EnqueueFileArgs>(only.clone()).is_err(),
             "{field}"
         );
+        assert!(
+            from_value::<EnqueueTorrentFileArgs>(only.clone()).is_err(),
+            "{field}"
+        );
         assert!(from_value::<VerifyReceiptArgs>(only).is_err(), "{field}");
         let with_url = json!({ "url": "https://a.test/a.m3u8", field: "C:/SENTINEL" });
         assert!(
@@ -1096,7 +1101,9 @@ fn the_new_commands_accept_no_path_from_the_web_view() {
         json!({ "recent": -1 }),
         json!({ "path": "C:/SENTINEL" }),
     ] {
-        assert!(from_value::<EnqueueFileArgs>(json!({ "folder": refused })).is_err());
+        let folder = json!({ "folder": refused });
+        assert!(from_value::<EnqueueFileArgs>(folder.clone()).is_err());
+        assert!(from_value::<EnqueueTorrentFileArgs>(folder).is_err());
     }
     let args: EnqueueFileArgs = from_value(json!({ "folder": { "recent": 2 } })).unwrap();
     assert_eq!(args.folder, Some(FolderChoice::Recent(2)));

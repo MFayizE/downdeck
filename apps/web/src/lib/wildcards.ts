@@ -8,6 +8,8 @@ const WILDCARD_RE = /\[(?:(\d+)-(\d+)|([a-z])-([a-z])|([A-Z])-([A-Z]))(?::(\d+))
  * in the path, query, or fragment of a URL. Leaves IPv6 host brackets untouched.
  */
 export function expandWildcardUrl(raw: string): { urls: string[]; problem?: string } {
+  // The name in a magnet link may have brackets, too.
+  if (/^magnet:/i.test(raw)) return { urls: [raw] };
   // Never touch brackets inside the scheme/authority (e.g. IPv6 `http://[::1]:8080/`).
   const schemeEnd = raw.indexOf("://");
   const pathStart = schemeEnd >= 0 ? raw.indexOf("/", schemeEnd + 3) : -1;

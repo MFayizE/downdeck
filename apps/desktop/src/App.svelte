@@ -43,6 +43,7 @@
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
   import { applyTheme } from "./lib/theme";
+  import { linkOf } from "./lib/torrents";
   import type {
     DiskSpaceView,
     DownloadRow,
@@ -257,6 +258,15 @@
         // The file may be gone, and then the list says so.
         void deck.refresh();
       }),
+    startTorrent: async (id) => {
+      const started = await notices.attempt(
+        api.startTorrentFile(id),
+        "The torrent could not be added.",
+      );
+      if (!started) return;
+      notices.show("Torrent added.", "ok");
+      void deck.refresh();
+    },
     reveal: (id) =>
       void notices.attempt(api.revealInFolder(id), "Could not show the file in its folder."),
     refresh: (row) => (refreshRow = row),
@@ -273,7 +283,7 @@
     signIn: (rows) => (signInRows = rows),
     copyUrls: (rows) =>
       void notices.copy(
-        rows.map((r) => r.url).join("\n"),
+        rows.map(linkOf).join("\n"),
         rows.length === 1 ? "Copied URL" : `Copied ${rows.length} URLs`,
       ),
     cancel: (ids) => void deck.cancel(ids),

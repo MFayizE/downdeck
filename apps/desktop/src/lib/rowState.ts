@@ -21,6 +21,9 @@ export const canCancel = (r: Row): boolean => r.state !== "Completed" && r.state
 /** The file is where Downdeck knows it to be. */
 export const canOpen = (r: Row): boolean =>
   r.state === "Completed" && (r.filePresence === "Present" || r.filePresence === "Relocated");
+/** A torrent file that was loaded like any other file. */
+export const canStartTorrent = (r: Row & Pick<DownloadRow, "filename">): boolean =>
+  canOpen(r) && !isTorrent(r) && /\.torrent$/i.test(r.filename);
 /** The site that a failed download needs a login for. The daemon names it in its message. */
 export const loginSite = (r: Row & Pick<DownloadRow, "errorCode" | "errorMessage">) =>
   r.state === "Failed" && r.errorCode === "UNAUTHORIZED"

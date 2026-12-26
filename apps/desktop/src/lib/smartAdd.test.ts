@@ -104,6 +104,9 @@ describe("smart add input (M8.2)", () => {
     expect(expandWildcardUrl("http://[::1]:8080/file.bin")).toEqual({
       urls: ["http://[::1]:8080/file.bin"],
     });
+    // Neither is the name in a magnet link, also when an address comes before it.
+    const magnet = "magnet:?xt=urn:btih:ab&tr=http://t.test/a&dn=Show [01-12]";
+    expect(expandWildcardUrl(magnet)).toEqual({ urls: [magnet] });
     // Exceeding MAX_BATCH_EXPANSION fails safely with a clear message.
     const huge = expandWildcardUrl(`https://cdn.example.com/f[1-${MAX_BATCH_EXPANSION + 10}].bin`);
     expect(huge.urls).toEqual([]);

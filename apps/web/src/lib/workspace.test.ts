@@ -61,6 +61,18 @@ async function openWorkspace(items: DownloadSummary[], scope: "read" | "control"
   return { remove };
 }
 
+describe("a link that another app shares", () => {
+  it.each([
+    ["https://a.test/x.zip", "Look: https://a.test/x.zip"],
+    ["magnet:?xt=urn:btih:ab&dn=Name", "magnet:?xt=urn:btih:ab&dn=Name"],
+  ])("is filled in: %s", async (link, text) => {
+    history.replaceState(null, "", `/?text=${encodeURIComponent(text)}`);
+    await openWorkspace([summary()]);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Links").value).toBe(link);
+    expect(location.search).toBe("");
+  });
+});
+
 describe("removing a download", () => {
   async function askToRemove() {
     const mocks = await openWorkspace([summary(), summary({ id: "2", filename: "other.zip", category: "archives" })]);

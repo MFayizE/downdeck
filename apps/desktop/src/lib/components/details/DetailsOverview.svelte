@@ -6,7 +6,7 @@
   import { formatProtocol } from "../../format";
   import { lineNote } from "../../queues";
   import { canCancel } from "../../rowState";
-  import { shareNote } from "../../torrents";
+  import { linkOf, shareNote } from "../../torrents";
   import type { SettingsTarget } from "../../settingsIndex";
   import type {
     DownloadDetailView,
@@ -62,7 +62,7 @@
 
   const facts = $derived.by((): Fact[] => {
     const found: (Fact | false | "" | null | undefined)[] = [
-      { label: "Address", value: row.url, copy: true },
+      { label: "Address", value: linkOf(row), copy: true },
       {
         label: detail?.finalPath ? "Saved as" : "Folder",
         value: detail?.finalPath ?? row.destDir,

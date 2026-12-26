@@ -103,6 +103,9 @@ export interface UiPreferencesPatch {
 export interface SaveItemView {
   id: string;
   filename: string;
+  /** It keeps the names of its files, so only the folder can be chosen. */
+  torrent: boolean;
+  /** Empty for a torrent. */
   site: string;
   folder: string;
   state: DownloadState;

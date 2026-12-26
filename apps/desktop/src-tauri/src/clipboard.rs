@@ -14,14 +14,15 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::validate::validate_url;
+use crate::validate::validate_offered_link;
 use crate::window::MAIN_LABEL;
 
 /// Debounce / poll interval for the Rust-side clipboard watcher (`500 ms`).
 pub const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Strictly validates candidate clipboard text before prompting the user.
-/// Rejects multi-line text, non-HTTP(S) schemes, credentials, control chars, or `> 8 KiB`.
+/// Rejects multi-line text, other links than those of the web and of torrents, credentials, control
+/// chars, or `> 8 KiB`.
 #[must_use]
 pub fn filter_clipboard_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -31,7 +32,7 @@ pub fn filter_clipboard_url(raw: &str) -> Option<String> {
     if trimmed.contains(['\n', '\r']) || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
-    let validated = validate_url(trimmed).ok()?;
+    let validated = validate_offered_link(trimmed).ok()?;
     let parsed = url::Url::parse(&validated).ok()?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
@@ -208,6 +209,9 @@ mod tests {
             filter_clipboard_url("http://cdn.example.org/file.iso"),
             Some("http://cdn.example.org/file.iso".to_owned())
         );
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A%20name";
+        assert_eq!(filter_clipboard_url(magnet).as_deref(), Some(magnet));
+        assert_eq!(filter_clipboard_url("magnet:?dn=Nothing"), None);
         assert_eq!(filter_clipboard_url("not a url"), None);
         assert_eq!(filter_clipboard_url("file:///etc/passwd"), None);
         assert_eq!(filter_clipboard_url("javascript:alert(1)"), None);

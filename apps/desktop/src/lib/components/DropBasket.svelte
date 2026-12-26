@@ -33,7 +33,7 @@
     } catch (err) {
       const ce = err as CommandError;
       isError = true;
-      statusMsg = ce?.message ?? "Only http and https URLs are accepted.";
+      statusMsg = ce?.message ?? "The link could not be added.";
     }
   }
 
@@ -89,7 +89,7 @@
   {#if statusMsg}
     <p class:err={isError} role={isError ? "alert" : "status"} title={statusMsg}>{statusMsg}</p>
   {:else}
-    <p>Drop or paste a web link</p>
+    <p>Drop or paste a link</p>
   {/if}
 
   {#if items.length > 0}

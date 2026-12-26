@@ -1280,6 +1280,13 @@ pub async fn update_schedule_impl(
 
 fn basket_label_from_url(raw_url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw_url) {
+        if parsed.scheme() == "magnet" {
+            let name = parsed.query_pairs().find(|(key, _)| key == "dn");
+            let name = name.map(|(_, name)| name.trim().chars().take(64).collect::<String>());
+            return name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Magnet link".to_owned());
+        }
         if let Some(seg) = parsed
             .path_segments()
             .and_then(|mut s| s.rfind(|part| !part.is_empty()))
@@ -4126,6 +4133,15 @@ pub struct EnqueueFileArgs {
     pub folder: Option<FolderChoice>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnqueueTorrentFileArgs {
+    /// Absent: the default folder.
+    pub folder: Option<FolderChoice>,
+    /// The complete download that is the file. Then nobody is asked, and its own folder counts.
+    pub download_id: Option<String>,
+}
+
 /// The new download, or `cancelled` when the user closed the file picker.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -4460,6 +4476,25 @@ pub async fn app_info_impl(sup: &Supervisor, portable: bool) -> AppInfoView {
     }
 }
 
+/// Where a complete download is: the file, and its folder.
+pub async fn downloaded_file(
+    sup: &Supervisor,
+    id: &str,
+) -> Result<(std::path::PathBuf, Option<String>), CommandError> {
+    let id = validate_download_id(id)?;
+    let found = with_client(sup, |c| async move { c.get_download(id).await }).await?;
+    let path = found
+        .summary
+        .final_path
+        .filter(|_| found.summary.state == DownloadState::Completed)
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| CommandError::Validation {
+            message: "This download is not complete.".to_owned(),
+        })?;
+    let folder = path.parent().map(|dir| dir.to_string_lossy().into_owned());
+    Ok((path, folder))
+}
+
 pub async fn enqueue_torrent_file_impl(
     sup: &Supervisor,
     path: std::path::PathBuf,
@@ -4707,13 +4742,20 @@ pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfoView, Com
     Ok(app_info_impl(&state.supervisor, state.portable.portable).await)
 }
 
-/// Asks for a `.torrent` file **from Rust** and adds it. The web view sends no path.
+/// Asks for a `.torrent` file **from Rust** and adds it, or takes one that was downloaded. The web
+/// view sends no path.
 #[tauri::command]
 pub async fn enqueue_torrent_file<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-    args: EnqueueFileArgs,
+    args: EnqueueTorrentFileArgs,
 ) -> Result<EnqueueFileResult, CommandError> {
+    if let Some(id) = args.download_id {
+        let (path, folder) = downloaded_file(&state.supervisor, &id).await?;
+        return enqueue_torrent_file_impl(&state.supervisor, path, folder)
+            .await
+            .map(EnqueueFileResult::added);
+    }
     let dest_dir = folder_path(&state, args.folder)?;
     let filter = Some(("Torrent", &["torrent"][..]));
     let Some(path) = pick_existing(&app, "Choose a .torrent file", filter).await? else {
