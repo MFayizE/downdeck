@@ -222,6 +222,7 @@
     "installed": false,
     "license_disclosure": "FFmpeg LGPLv2.1+ optional external sidecar.",
     "managed_install": true,
+    "found_path": "/opt/homebrew/Cellar/ffmpeg/9.1/bin/ffmpeg",
     "below_minimum": false,
     "installing": { "done_bytes": 20000000, "total_bytes": 82800000 }
   },

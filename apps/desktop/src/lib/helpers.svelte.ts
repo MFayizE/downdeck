@@ -5,7 +5,7 @@ import type { Preferences } from "./preferences.svelte";
 import type { SidecarStatusDto } from "./types";
 
 export const HELPERS_NOTE =
-  "These programs are made by others and are not part of Downdeck. Downdeck downloads what you tick from GitHub, and checks it before each use. All other downloads work without them.";
+  "These programs are made by others and are not part of Downdeck. Downdeck downloads what you tick from GitHub, or uses the copy that is on this computer already, and checks it before each use. All other downloads work without them.";
 
 /** What the user is asked about. The Windows installer asks the same (`windows/installer-hooks.nsh`). */
 export const HELPER_GROUPS = [
@@ -58,12 +58,17 @@ export class Helpers {
           ready: usable(this.row(name)),
         }));
   });
-  /** What Downdeck can load by itself and what is not there yet. */
+  /** What is not in use yet, although Downdeck can load it or has found it on this computer. */
   readonly missing = $derived(
     this.parts
-      .filter(({ name, ready }) => !ready && this.row(name)?.managed_install)
+      .filter(({ name, ready }) => {
+        const row = this.row(name);
+        return !ready && (row?.managed_install || row?.found_path);
+      })
       .map(({ name }) => name),
   );
+  /** Everything works. */
+  readonly complete = $derived(this.parts.length > 0 && this.parts.every((part) => part.ready));
   /** The one that is loading now. */
   readonly loading = $derived.by(() => {
     const row = this.rows.find((r) => r.installing);
@@ -169,7 +174,11 @@ export class HelperPick {
         (part) => part.ready || !names.includes(part.name === "node" ? "deno" : part.name),
       );
       const state = missing.length > 0 ? "missing" : ready ? "ready" : "by_hand";
-      return { ...group, missing, state, ticked: !this.#left.includes(group.title) };
+      const found = missing.map((name) => this.helpers.row(name)?.found_path).find((path) => path);
+      const size = found
+        ? { licence: `FFmpeg project, GPL. It is here already: ${found}`, megabytes: 0 }
+        : { licence: group.licence, megabytes: group.megabytes };
+      return { ...group, ...size, missing, state, ticked: !this.#left.includes(group.title) };
     }),
   );
   readonly #chosen = $derived(this.groups.filter((g) => g.state === "missing" && g.ticked));
@@ -178,7 +187,8 @@ export class HelperPick {
   /** The words of the button that loads them. */
   readonly action = $derived.by(() => {
     const megabytes = this.#chosen.reduce((sum, group) => sum + group.megabytes, 0);
-    return megabytes > 0 ? `Accept and download, about ${megabytes} MB` : "Accept and download";
+    if (megabytes > 0) return `Accept and download, about ${megabytes} MB`;
+    return this.#chosen.length > 0 ? "Accept and use" : "Accept and download";
   });
 
   toggle(title: string): void {

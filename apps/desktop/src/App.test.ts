@@ -507,6 +507,18 @@ describe("App shell (M2.3)", () => {
       expect(await screen.findByRole("heading", { name: "Video sites and helpers" })).toBeTruthy();
     });
 
+    it("looks again for a helper when the user comes back", async () => {
+      const ready = [helper("yt-dlp", { installed: true }), helper("deno", { installed: true })];
+      const ffmpeg = { managed_install: false };
+      answer({ list_sidecars: [...ready, helper("ffmpeg", ffmpeg)] });
+      render(App);
+      const bar = await screen.findByRole("button", { name: /^Helpers/ });
+      await waitFor(() => expect(bar.title).toContain("Not ready: FFmpeg."));
+      answer({ list_sidecars: [...ready, helper("ffmpeg", { ...ffmpeg, installed: true })] });
+      await fireEvent.focus(window);
+      await waitFor(() => expect(bar.title).not.toContain("Not ready"));
+    });
+
     it("loads what was ticked in the installer, and shows how far it is", async () => {
       let list = [helper("yt-dlp", { installed: true }), helper("deno", { installed: true }), helper("ffmpeg")];
       let finish = () => {};

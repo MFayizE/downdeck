@@ -74,7 +74,7 @@ export function shortcutOf(e: KeyboardEvent): ShortcutId | undefined {
   return (id === "paste" || e.key === "?") && isTyping(e.target) ? undefined : id;
 }
 
-const isMac = /mac/i.test(navigator.platform);
+export const isMac = /mac/i.test(navigator.platform);
 
 /** The keys as they are called on this system. */
 export const keysHere = (keys: string): string => (isMac ? keys.replaceAll("Ctrl+", "⌘") : keys);

@@ -143,7 +143,40 @@ describe("first use of the helpers", () => {
     await waitFor(() => expect(helpers.parts.map((p) => [p.label, p.ready])).toEqual([
       ["yt-dlp", true], ["Node", true], ["FFmpeg", false],
     ]));
+    expect(helpers.missing).toEqual([]);
+    // Still a way to it: the package manager of the system.
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(dialog.textContent).toMatch(/Install the package ffmpeg .* Downdeck\s+finds it by itself\./);
+    expect(within(dialog).queryByRole("button", { name: /Accept/ })).toBeNull();
+    await fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("an FFmpeg that a package manager has put here", () => {
+  const place = "/opt/homebrew/Cellar/ffmpeg/9.1/bin/ffmpeg";
+  const ready = (name: string) => row(name, { installed: true });
+
+  it("is used after one click, and nothing is downloaded", async () => {
+    rows = [ready("yt-dlp"), ready("deno"), row("ffmpeg", { managed_install: false, found_path: place })];
+    const dialog = await openSetup();
+    expect(dialog.textContent).toContain(place);
+    expect(dialog.textContent).toContain("GPL");
+    expect(dialog.textContent).not.toMatch(/BtbN|83 MB/);
+    expect(installs()).toEqual([]);
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Accept and use" }));
+    expect(await screen.findByText("Installed and verified FFmpeg.")).toBeTruthy();
+    expect(installs().map((args) => args.name)).toEqual(["ffmpeg"]);
+    expect(helpers.complete).toBe(true);
     expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+  });
+
+  it("does not count for the size of the download", async () => {
+    rows = [row("yt-dlp"), row("deno"), row("ffmpeg", { managed_install: false, found_path: place })];
+    const dialog = await openSetup();
+    expect(within(dialog).getByRole("button", { name: "Accept and download, about 70 MB" })).toBeTruthy();
   });
 });
 

@@ -307,7 +307,7 @@ export function mockTauri(options) {
       { name: "deno", managed_install: true, installed: options.helpers === "ready" },
       { name: "node" },
       options.helpers === "none"
-        ? { name: "ffmpeg", managed_install: true }
+        ? { name: "ffmpeg", managed_install: !options.packages, found_path: options.packages?.ffmpeg }
         : { name: "ffmpeg", managed_install: true, installed: true, version: "9.1", path: "C:\\Tools\\ffmpeg.exe" },
     ].map((tool) => ({
       installed: false,

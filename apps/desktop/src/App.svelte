@@ -380,6 +380,12 @@
   /** Where a browser cannot be asked, the settings say why. */
   const checkBrowsers = () => links.load().catch(() => {});
 
+  /** The user may have set something up in another window meanwhile. */
+  function lookAgain() {
+    void checkBrowsers();
+    if (helpers.rows.length > 0 && !helpers.complete && !helpers.busy) void helpers.load().catch(() => {});
+  }
+
   /** Loads the helpers that the user ticked in the installer. */
   async function checkHelpers() {
     try {
@@ -477,7 +483,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={() => void checkBrowsers()} />
+<svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={lookAgain} />
 
 <div class="shell">
   <div class="window">
@@ -545,7 +551,7 @@
             <EmptyDeck
               firstRun={!prefs.firstRunDismissed}
               {setup}
-              helpersReady={helpers.parts.length > 0 && helpers.missing.length === 0}
+              helpersReady={helpers.complete}
               onAdd={() => openAdd()}
               onConnectBrowser={() => (settingsAt = "extension")}
               onChooseFolder={() => void chooseDefaultFolder()}
