@@ -206,12 +206,11 @@ fn on_window_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let tray = tray_available(app);
-            if tray {
+            if tray_available(app) && crate::tray::is_shown() {
                 say_once_that_it_goes_on(app);
                 destroy_to_tray(app);
             } else {
-                // No tray host (e.g. Linux without StatusNotifier): closing really quits.
+                // Nothing shows an icon (Linux without StatusNotifier): closing really quits.
                 crate::lifecycle::quit(app, false);
             }
         }
