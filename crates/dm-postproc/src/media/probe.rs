@@ -69,8 +69,8 @@ pub async fn probe_ytdlp_formats(
         .ok_or_else(|| unreadable("it has no end"))??;
     let manager = sidecars.clone();
     tokio::task::spawn_blocking(move || {
-        let tools = manager.load_manifest()?.entries;
-        parse_ytdlp_probe_json(&json, tools.contains_key(&SidecarKind::Ffmpeg))
+        let tools = manager.load_manifest()?;
+        parse_ytdlp_probe_json(&json, tools.has(SidecarKind::Ffmpeg))
     })
     .await
     .map_err(RunnerError::other)?

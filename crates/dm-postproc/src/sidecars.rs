@@ -15,6 +15,7 @@
 //!   download dirs, and temp dirs) until explicitly approved by canonical path.
 
 mod build;
+mod found;
 mod release;
 mod unpack;
 mod version;
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+pub use found::found_on_system;
 pub use release::{INITIAL_DENO_VERSION, ReleaseSource, parse_release_checksum};
 pub use unpack::MAX_PROGRAM_BYTES;
 pub use version::ToolVersion;
@@ -137,7 +139,7 @@ impl SidecarVariant {
                 "FFmpeg (LGPLv2.1+) joins picture and sound, and converts or cuts videos. Downloaded separately from the builds of BtbN on GitHub."
             }
             (SidecarKind::Ffmpeg, Self::Gpl) => {
-                "FFmpeg GPLv3 optional external sidecar (includes libx264/libx265). Downloaded separately; never bundled in Downdeck."
+                "FFmpeg (GPLv3, with x264 and x265) joins picture and sound, and converts or cuts videos. It is a copy that was on this computer already, never a part of Downdeck."
             }
             (SidecarKind::YtDlp, _) => {
                 "yt-dlp (Unlicense) optional external sidecar. Downloaded separately from official release checksums."
@@ -201,6 +203,13 @@ impl Default for SidecarManifest {
     }
 }
 
+impl SidecarManifest {
+    /// Whether the program is there, and is still the one that the user agreed to.
+    pub fn has(&self, kind: SidecarKind) -> bool {
+        self.entries.get(&kind).is_some_and(|r| !r.is_replaced())
+    }
+}
+
 /// Proof token emitted ONLY by [`SidecarManager::verify_before_exec`] or
 /// [`SidecarManager::approve_system_path`]. Cannot be forged from an arbitrary string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +254,10 @@ pub enum SidecarError {
     Archive(String),
     #[error("{} is not installed by Downdeck; approve the path of a copy you installed", .0.as_str())]
     NoManagedInstall(SidecarKind),
+    #[error("{} is not on this computer yet; install it with your package manager first", .0.as_str())]
+    NotOnThisComputer(SidecarKind),
+    #[error("the {name} on this computer does not start; install it again with your package manager ({1})", name = .0.as_str())]
+    DoesNotStart(SidecarKind, String),
     #[error("{} {found} is older than the minimum {minimum}; update it first", .kind.as_str())]
     BelowMinimum {
         kind: SidecarKind,
@@ -406,6 +419,8 @@ impl SidecarManager {
         let rec = manifest
             .entries
             .get(&kind)
+            // A package manager deletes the old file with an update. Nothing is there to be started.
+            .filter(|rec| rec.origin == SidecarOrigin::Managed || rec.path.exists())
             .ok_or(SidecarError::NotInstalled(kind))?;
         verify_record(rec)
     }
@@ -533,16 +548,28 @@ impl SidecarManager {
         Ok((approved, Some(version)))
     }
 
-    /// Runs `<exe> --version` with an empty environment in a folder of its own.
     async fn ask_version(
         &self,
         kind: SidecarKind,
         exe: &Path,
         cancel: CancellationToken,
     ) -> Result<ToolVersion, SidecarError> {
+        let line = self.first_line(kind, exe, "--version", cancel).await?;
+        ToolVersion::reported_by(kind, &line)
+            .ok_or_else(|| SidecarError::NotTheProgram(kind, "unexpected output".to_owned()))
+    }
+
+    /// Runs `<exe> <question>` with an empty environment in a folder of its own.
+    async fn first_line(
+        &self,
+        kind: SidecarKind,
+        exe: &Path,
+        question: &str,
+        cancel: CancellationToken,
+    ) -> Result<String, SidecarError> {
         let refuse = |why: String| SidecarError::NotTheProgram(kind, why);
         let temp = PrivateTempDir::create(self.data_dir())?;
-        let mut command = prepare_command(exe, &[OsString::from("--version")], &temp, true);
+        let mut command = prepare_command(exe, &[OsString::from(question)], &temp, true);
         // Windows programs cannot load system libraries without it.
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
@@ -566,9 +593,7 @@ impl SidecarManager {
         .await;
         let (status, first) = answered.map_err(|_| refuse("no answer in time".to_owned()))?;
         status.map_err(|e| refuse(e.to_string()))?;
-        first
-            .and_then(|line| ToolVersion::reported_by(kind, &line))
-            .ok_or_else(|| refuse("unexpected output".to_owned()))
+        first.ok_or_else(|| refuse("unexpected output".to_owned()))
     }
 
     /// Installs or updates `yt-dlp` or Deno from its official release. The archive or program must
@@ -861,8 +886,8 @@ impl SidecarManager {
             Some(old) if old.sha256_hex == record.sha256_hex || old.path == record.path => {
                 Some(old).filter(|old| old.path != record.path)
             }
-            Some(old) => manifest.previous.insert(kind, old),
-            None => None,
+            Some(old) if !old.is_replaced() => manifest.previous.insert(kind, old),
+            _ => None,
         };
         self.save_manifest(&manifest)?;
         if let Some(dropped) = dropped {
@@ -1106,7 +1131,10 @@ fn verify_binary_integrity(
     if !actual_sha.eq_ignore_ascii_case(expected_sha256) {
         return Err(SidecarError::TamperedBinary(
             kind,
-            format!("SHA-256 mismatch (expected {expected_sha256}, got {actual_sha})"),
+            format!(
+                "SHA-256 mismatch (expected {expected_sha256}, got {actual_sha}); after an update of \
+                 your own copy, agree to it again in the settings"
+            ),
         ));
     }
     Ok(())

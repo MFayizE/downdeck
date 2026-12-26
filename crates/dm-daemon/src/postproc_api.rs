@@ -18,7 +18,7 @@ use dm_postproc::media::runner::{RunnerError, YtDlpOptions, prepare_ytdlp};
 use dm_postproc::postproc::{PostProcSettings, PostProcessor, SessionPowerAction};
 use dm_postproc::sidecars::{
     InstallProgress, ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarManifest,
-    SidecarOrigin, SidecarRecord, SidecarVariant, ToolVersion,
+    SidecarOrigin, SidecarRecord, SidecarVariant, ToolVersion, found_on_system,
 };
 use dm_postproc::vault::{SecretKind, SecretVault, build_default_vault};
 use dm_postproc::webhooks::{WebhookConfig, WebhookTemplate};
@@ -277,8 +277,9 @@ impl DaemonPostProc {
     }
 
     /// Without addresses, `yt-dlp` and Deno come from their official release, where both hash
-    /// sources are checked, and `FFmpeg` is the one build with a known hash. The older form with three addresses still works for every tool but
-    /// Deno, which arrives as an archive, and Node, which is never installed.
+    /// sources are checked. `FFmpeg` is the one build with a known hash, or else the copy that a
+    /// package manager has put here. The older form with three addresses still works for every tool
+    /// but Deno, which arrives as an archive, and Node, which is never installed.
     pub async fn install_sidecar(
         &self,
         name: &str,
@@ -309,6 +310,14 @@ impl DaemonPostProc {
                     req.license_accepted,
                     cancel,
                 )
+                .await
+                .map_err(|e| sidecar_error(&e))?;
+            return self.current_sidecar(kind);
+        }
+        if kind == SidecarKind::Ffmpeg && !named {
+            // Here a package manager installs it. The user has agreed to the copy that is there.
+            sidecars
+                .approve_found(kind, cancel)
                 .await
                 .map_err(|e| sidecar_error(&e))?;
             return self.current_sidecar(kind);
@@ -793,14 +802,19 @@ fn sidecar_status(
     manifest: &SidecarManifest,
     installing: Option<InstallProgress>,
 ) -> SidecarStatusDto {
-    let current = manifest.entries.get(&kind);
+    let current = manifest.entries.get(&kind).filter(|r| !r.is_replaced());
     let previous = manifest.previous.get(&kind);
     let version = |r: &SidecarRecord| r.version.as_deref().and_then(ToolVersion::parse);
     let minimum = kind.minimum_version().and_then(ToolVersion::parse);
-    let default_variant = if kind == SidecarKind::Ffmpeg {
-        SidecarVariant::Lgpl
+    let default_variant = match kind {
+        SidecarKind::Ffmpeg if kind.has_managed_install() => SidecarVariant::Lgpl,
+        SidecarKind::Ffmpeg => SidecarVariant::Gpl,
+        _ => SidecarVariant::Upstream,
+    };
+    let found = if current.is_none() {
+        found_on_system(kind)
     } else {
-        SidecarVariant::Upstream
+        None
     };
     let usable = |r: &SidecarRecord| {
         minimum
@@ -827,6 +841,7 @@ fn sidecar_status(
         )
         .to_owned(),
         managed_install: kind.has_managed_install(),
+        found_path: found.map(|p| p.to_string_lossy().into_owned()),
         installing: installing.map(|p| SidecarProgressDto {
             done_bytes: p.done,
             total_bytes: p.total,

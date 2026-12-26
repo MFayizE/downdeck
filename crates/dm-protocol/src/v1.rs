@@ -1085,6 +1085,10 @@ pub struct SidecarStatusDto {
     /// `POST /v1/sidecars/{name}/install` can install it without further details.
     #[serde(default)]
     pub managed_install: bool,
+    /// Not in use yet, but a package manager has put it here. The same route takes it into use,
+    /// without a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_path: Option<String>,
     /// An install runs now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installing: Option<SidecarProgressDto>,
