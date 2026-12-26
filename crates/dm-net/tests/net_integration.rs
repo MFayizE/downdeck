@@ -384,6 +384,8 @@ async fn h3_prefer_and_alt_svc_upgrade_work_over_local_quic() {
 
     let transport = SecureHttpTransport::new(TransportConfig {
         tls_roots: TlsRootPolicy::CustomRoots(vec![cert]),
+        // This is about the upgrade, not about speed: on a busy computer, 250 ms may be too short.
+        happy_eyeballs_stagger: Duration::from_secs(20),
         ..TransportConfig::default()
     })
     .expect("h3 transport");
