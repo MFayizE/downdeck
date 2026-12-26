@@ -1093,6 +1093,14 @@ jobs:
         run: cargo test --locked
       - name: Build (debug)
         run: cargo build --locked
+      - name: Close the window and open the program again (macOS)
+        if: runner.os == 'macOS'
+        run: bash ../e2e/open-again.sh target/debug/downdeck-desktop
+      - name: Close the window and open the program again (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox wmctrl dbus-daemon
+          dbus-run-session -- xvfb-run -a bash ../e2e/open-again.sh target/debug/downdeck-desktop
 
   desktop-supply-chain:
     name: Desktop Supply-Chain & Boundary Audit
