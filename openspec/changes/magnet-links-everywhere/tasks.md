@@ -15,7 +15,7 @@
 ## 3. Application, web page and terminal
 
 - [x] 3.1 Drop basket, clipboard watcher, start arguments, question where to save. Verify: `cargo test --lib` in `apps/desktop/src-tauri`, `npx vitest run` in `apps/desktop`.
-- [ ] 3.2 "Start torrent" for a downloaded torrent file.
+- [x] 3.2 "Start torrent" for a downloaded torrent file.
 - [x] 3.3 Web page with its share target, and the terminal view. Verify: `npx vitest run` in `apps/web`, `cargo test -p dm-cli`.
 
 ## 4. End
