@@ -78,6 +78,7 @@ beforeEach(() => {
     listSigningKeys: [],
     listRemotes: [],
     getStartWithComputer: { available: true, on: false },
+    getLinkPrograms: { magnet: { opener: "other", name: "Torrents" }, torrent: { opener: "nobody" } },
     getAppInfo: {
       desktopVersion: "1.2.3",
       daemonVersion: "1.2.2",
@@ -176,6 +177,35 @@ describe("settings", () => {
     await screen.findByText(/Not in the portable version/);
     const box = screen.getByRole<HTMLInputElement>("switch", { name: "Start with the computer" });
     expect(box.disabled).toBe(true);
+  });
+
+  it("shows which program opens magnet links, and takes them only when asked", async () => {
+    const take = vi.spyOn(api, "openLinksHere");
+    take.mockResolvedValue({ magnet: { opener: "downdeck" }, torrent: { opener: "nobody" } });
+    await open("general");
+    await screen.findByText("Torrents opens them.");
+    expect(screen.getByText("No program opens them.")).toBeTruthy();
+    expect(take).not.toHaveBeenCalled();
+    const magnet = { name: "Open magnet links with Downdeck" };
+    await fireEvent.click(screen.getByRole("button", magnet));
+    await screen.findByText("Downdeck opens them.");
+    expect(take.mock.calls).toEqual([["magnet"]]);
+    expect(screen.queryByRole("button", magnet)).toBeNull();
+
+    // The user has changed it in the settings of the system.
+    vi.mocked(api.getLinkPrograms).mockResolvedValue({
+      magnet: { opener: "other", name: "Another" },
+      torrent: { opener: "downdeck" },
+    });
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("Another opens them.");
+  });
+
+  it("says nothing about them in the portable version", async () => {
+    vi.mocked(api.getLinkPrograms).mockResolvedValue(null);
+    await open("general");
+    await screen.findByText("Start with the computer");
+    expect(screen.queryByText("Magnet links")).toBeNull();
   });
 
   it("finds a setting by other words and keeps expert settings closed until then", async () => {

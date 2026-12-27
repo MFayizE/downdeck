@@ -265,3 +265,151 @@ pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
         code => Err(io::Error::other(format!("trashItemAtURL: error {code}")).into()),
     }
 }
+
+type CfRef = *const libc::c_void;
+
+/// `kCFStringEncodingUTF8`
+const UTF8: u32 = 0x0800_0100;
+/// `kLSRolesAll`
+const ALL_ROLES: u32 = u32::MAX;
+
+// SAFETY: the signatures of `CFBase.h`, `CFString.h` and `CFURL.h`.
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: CfRef);
+    fn CFStringCreateWithBytes(
+        allocator: CfRef,
+        bytes: *const u8,
+        len: isize,
+        encoding: u32,
+        external: u8,
+    ) -> CfRef;
+    fn CFStringGetCString(text: CfRef, buffer: *mut libc::c_char, size: isize, encoding: u32)
+    -> u8;
+    fn CFURLCreateWithString(allocator: CfRef, text: CfRef, base: CfRef) -> CfRef;
+    fn CFURLGetFileSystemRepresentation(
+        url: CfRef,
+        resolve: u8,
+        buffer: *mut u8,
+        size: isize,
+    ) -> u8;
+}
+// SAFETY: the signatures of `LSInfo.h`. These are old functions, but the new ones ask the user, need
+// an answer in a block, or do not exist before macOS 12.
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
+    fn LSCopyDefaultHandlerForURLScheme(scheme: CfRef) -> CfRef;
+    fn LSCopyDefaultRoleHandlerForContentType(content_type: CfRef, roles: u32) -> CfRef;
+    fn LSCopyDefaultApplicationURLForURL(url: CfRef, roles: u32, error: *mut CfRef) -> CfRef;
+    fn LSCopyDefaultApplicationURLForContentType(
+        content_type: CfRef,
+        roles: u32,
+        error: *mut CfRef,
+    ) -> CfRef;
+    fn LSSetDefaultHandlerForURLScheme(scheme: CfRef, app: CfRef) -> i32;
+    fn LSSetDefaultRoleHandlerForContentType(content_type: CfRef, roles: u32, app: CfRef) -> i32;
+}
+
+/// An object of Core Foundation that belongs to us.
+struct Owned(CfRef);
+
+impl Owned {
+    fn new(object: CfRef) -> Option<Self> {
+        (!object.is_null()).then_some(Self(object))
+    }
+
+    fn text(text: &str) -> Option<Self> {
+        let len = isize::try_from(text.len()).ok()?;
+        // SAFETY: `text` has `len` bytes of UTF-8, and the call copies them.
+        Self::new(unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), len, UTF8, 0) })
+    }
+
+    /// The text of a `CFString`.
+    fn read_text(&self) -> Option<String> {
+        let mut buffer: [libc::c_char; 1024] = [0; 1024];
+        // SAFETY: `self` is a `CFString` for all callers, and `buffer` has the size that is passed.
+        let done = unsafe { CFStringGetCString(self.0, buffer.as_mut_ptr(), 1024, UTF8) };
+        if done == 0 {
+            return None;
+        }
+        // SAFETY: the call has written a text with its NUL.
+        let text = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+        text.to_str().ok().map(str::to_owned)
+    }
+
+    /// The path of a `CFURL` for a file.
+    fn read_path(&self) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let mut buffer = [0u8; 4096];
+        // SAFETY: `self` is a `CFURL` for all callers, and `buffer` has the size that is passed.
+        let done =
+            unsafe { CFURLGetFileSystemRepresentation(self.0, 1, buffer.as_mut_ptr(), 4096) };
+        let path = CStr::from_bytes_until_nul(&buffer).ok()?;
+        (done != 0).then(|| std::ffi::OsStr::from_bytes(path.to_bytes()).into())
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: the object is not null, and this is the only release of our reference.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// The identifier and the place of the app that opens links of this scheme, or files of this type when
+/// `content_type` is not empty.
+pub fn default_opener(
+    scheme: &str,
+    content_type: &str,
+) -> Option<(String, Option<std::path::PathBuf>)> {
+    let mut error: CfRef = std::ptr::null();
+    // SAFETY: all arguments are valid objects for the length of each call, and what the calls return
+    // under the "Copy" rule belongs to us. The error too.
+    let (id, app) = unsafe {
+        if content_type.is_empty() {
+            let id = LSCopyDefaultHandlerForURLScheme(Owned::text(scheme)?.0);
+            let link = Owned::text(&format!("{scheme}:x"))?;
+            let link = Owned::new(CFURLCreateWithString(
+                std::ptr::null(),
+                link.0,
+                std::ptr::null(),
+            ))?;
+            let app = LSCopyDefaultApplicationURLForURL(link.0, ALL_ROLES, &raw mut error);
+            (id, app)
+        } else {
+            let of_type = Owned::text(content_type)?;
+            let id = LSCopyDefaultRoleHandlerForContentType(of_type.0, ALL_ROLES);
+            let app =
+                LSCopyDefaultApplicationURLForContentType(of_type.0, ALL_ROLES, &raw mut error);
+            (id, app)
+        }
+    };
+    drop(Owned::new(error));
+    let app = Owned::new(app).and_then(|app| app.read_path());
+    let id = Owned::new(id).and_then(|id| id.read_text())?;
+    Some((id, app))
+}
+
+/// The app with this identifier opens the links or files from now on.
+pub fn set_default_opener(scheme: &str, content_type: &str, id: &str) -> Result<(), PlatformError> {
+    let text = |text: &str| {
+        Owned::text(text).ok_or_else(|| PlatformError::InvalidInput("not a text".to_owned()))
+    };
+    let app = text(id)?;
+    // SAFETY: all arguments are valid objects for the length of the call.
+    let status = unsafe {
+        if content_type.is_empty() {
+            LSSetDefaultHandlerForURLScheme(text(scheme)?.0, app.0)
+        } else {
+            LSSetDefaultRoleHandlerForContentType(text(content_type)?.0, ALL_ROLES, app.0)
+        }
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(PlatformError::Unsupported(format!(
+            "macOS did not take the change ({status})"
+        )))
+    }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-link-programs"
+description = "Enables the get_link_programs command without any pre-configured scope."
+commands.allow = ["get_link_programs"]
+
+[[permission]]
+identifier = "deny-get-link-programs"
+description = "Denies the get_link_programs command without any pre-configured scope."
+commands.deny = ["get_link_programs"]

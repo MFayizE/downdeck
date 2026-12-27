@@ -632,7 +632,9 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
             }
             match event {
                 DiscreteEventView::Completed { id, .. } => {
+                    let finished = id.clone();
                     self.notify_about(id, basket_label, |filename| NotifyKind::Completed {
+                        id: finished,
                         filename,
                     });
                 }

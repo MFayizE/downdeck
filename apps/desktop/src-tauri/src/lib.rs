@@ -18,7 +18,9 @@ pub mod daemon;
 pub mod extension_files;
 mod helper_choice;
 pub mod lifecycle;
+pub mod link_programs;
 pub mod notifications;
+pub mod opened;
 pub mod portable;
 pub mod progress_window;
 pub mod save_prompt;
@@ -40,6 +42,7 @@ use tauri::utils::config::AppDirectoriesOverride;
 use tauri::{Emitter, Manager, RunEvent};
 
 use crate::daemon::{CONNECT_TIMEOUT, ConnectionState, SidecarSpawner, Supervisor};
+use crate::opened::OpenedList;
 use crate::state::{AppState, PortableInfo};
 use crate::ui_state::UiStore;
 
@@ -91,7 +94,13 @@ pub fn run() {
 
 #[allow(clippy::too_many_lines)]
 fn try_run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<OsString> = std::env::args_os().collect();
+    let all: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    // Paths of options keep their exact bytes.
+    let args: Vec<OsString> = std::env::args_os()
+        .take(opened::options(&all).len())
+        .collect();
     let exe = std::env::current_exe().ok();
     let env_portable = std::env::var_os(PORTABLE_ENV_VAR);
 
@@ -99,12 +108,11 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
     let dirs = portable::resolve_dirs(args.clone(), exe.as_deref(), env_portable.as_deref())?;
     let bench_cfg = bench_ui::parse_args(&args);
     let background = args.iter().any(|arg| arg == window::BACKGROUND_FLAG);
-    let launch_urls = window::validate_forwarded_args(
-        &args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect::<Vec<_>>(),
-    );
+    let opened = Arc::new(OpenedList::default());
+    opened.add(opened::from_args(
+        &all,
+        &std::env::current_dir().unwrap_or_default(),
+    ));
 
     let mut context = tauri::generate_context!();
     if dirs.is_portable() {
@@ -113,10 +121,11 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let setup_dirs = dirs.clone();
+    let setup_opened = Arc::clone(&opened);
     let app = tauri::Builder::default()
         // Single-instance MUST be registered first.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            window::on_second_instance(app, &argv);
+        .plugin(tauri_plugin_single_instance::init(|app, argv, folder| {
+            window::on_second_instance(app, &argv, &folder);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -141,6 +150,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::verify_download,
             commands::refresh_download,
             commands::relink_download,
+            commands::move_download,
             commands::reveal_in_folder,
             commands::open_file,
             commands::pause_all,
@@ -173,7 +183,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::dismiss_progress,
             commands::open_downdeck,
             commands::set_speed_limit,
-            commands::take_pending_urls,
+            commands::take_opened,
             commands::check_for_updates,
             commands::download_update,
             commands::open_downloaded_update,
@@ -203,6 +213,8 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::set_clipboard_monitor,
             commands::get_start_with_computer,
             commands::set_start_with_computer,
+            commands::get_link_programs,
+            commands::open_links_here,
             commands::get_network_settings,
             commands::update_network_settings,
             commands::list_network_interfaces,
@@ -247,8 +259,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::clone(&supervisor),
                 PortableInfo::from_dirs(&setup_dirs),
                 ui,
-                launch_urls.clone(),
+                Arc::clone(&setup_opened),
             ));
+
+            notifications::follow_clicks(app.handle());
 
             // Tray is best-effort: without one the shell falls back to normal minimize/quit.
             let tray = tray::init(app.handle());
@@ -309,6 +323,18 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
         RunEvent::Reopen { .. } => {
             let _ = window::show_main_window(app);
         }
+        // Links and files come this way here, and those of the first start before the setup.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let here = std::path::Path::new("/");
+            opened.add(
+                urls.iter()
+                    .filter_map(|url| opened::from_text(url.as_str(), here)),
+            );
+            if app.try_state::<AppState>().is_some() {
+                window::show_opened(app);
+            }
+        }
         _ => {}
     });
     Ok(())
@@ -325,6 +351,7 @@ fn update_browser_files(app_mode: &dm_platform::AppMode) {
     let _ = extension_files::update(&extension_files::folder(&mode, &home));
     if mode == register::RegistrationMode::Standard {
         startup::keep_current();
+        link_programs::keep_current();
     }
     if mode == register::RegistrationMode::Standard
         && let Ok(exe) = std::env::current_exe()

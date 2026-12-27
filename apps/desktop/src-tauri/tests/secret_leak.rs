@@ -1148,7 +1148,7 @@ fn a_folder_choice_resolves_only_to_a_folder_that_rust_offered() {
         Arc::new(sup),
         PortableInfo::from_dirs(&dirs),
         UiStore::load(dir.path().join("ui-state.json")),
-        Vec::new(),
+        Arc::default(),
     );
     assert_eq!(state.offered_folder(Picked), None);
     assert_eq!(state.offered_folder(Recent(0)), None);
@@ -1269,7 +1269,7 @@ async fn chosen_torrent_and_metalink_files_are_sent_as_content() {
     };
 
     let torrent = write("SENTINEL.torrent", b"d4:infod4:name1:aee");
-    enqueue_torrent_file_impl(&sup, torrent, Some("D:/T".to_owned()))
+    enqueue_torrent_file_impl(&sup, torrent, Some("D:/T".to_owned()), None)
         .await
         .unwrap();
     let sent = mock.daemon.last_torrent.lock().unwrap().take().unwrap();
@@ -1287,13 +1287,13 @@ async fn chosen_torrent_and_metalink_files_are_sent_as_content() {
     let mut errors = Vec::new();
     let big = write("SENTINEL-big.torrent", &vec![b'a'; 18 * 1024 * 1024 + 1]);
     errors.push(
-        enqueue_torrent_file_impl(&sup, big, None)
+        enqueue_torrent_file_impl(&sup, big, None, None)
             .await
             .unwrap_err(),
     );
     let named = write("SENTINEL.exe", b"MZ");
     errors.push(
-        enqueue_torrent_file_impl(&sup, named, None)
+        enqueue_torrent_file_impl(&sup, named, None, None)
             .await
             .unwrap_err(),
     );

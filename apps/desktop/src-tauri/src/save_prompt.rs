@@ -182,7 +182,7 @@ pub struct FinishSaveArgs {
     pub stop_asking: bool,
 }
 
-async fn look_up(state: &AppState, id: &str) -> Result<DownloadSummary, CommandError> {
+pub async fn look_up(state: &AppState, id: &str) -> Result<DownloadSummary, CommandError> {
     let download = with_client(
         &state.supervisor,
         |c| async move { c.get_download(id).await },
@@ -255,23 +255,8 @@ pub async fn finish(state: &AppState, args: FinishSaveArgs) -> Result<(), Comman
         }
         let now = look_up(state, id).await?;
         // The name of a torrent may have become known while the window was open.
-        let renamed = now.torrent.is_none() && item.filename.trim() != now.filename;
-        if folder.is_some() || renamed {
-            let name = if renamed {
-                validate_filename(&item.filename)?
-            } else {
-                now.filename
-            };
-            let request = RelinkRequest {
-                new_path: join(folder.as_deref().unwrap_or(&now.dest_dir), &name),
-                verify_blake3: false,
-                move_file: true,
-            };
-            with_client(&state.supervisor, |c| async move {
-                c.relink(id, &request).await
-            })
-            .await?;
-        }
+        let name = now.torrent.is_none().then_some(item.filename.as_str());
+        place(state, now, folder.as_deref(), name).await?;
         if let Some(wanted) = item.extract {
             let request = ExtractDownloadRequest {
                 password: item.password,
@@ -296,6 +281,36 @@ pub async fn finish(state: &AppState, args: FinishSaveArgs) -> Result<(), Comman
         let _ = state.ui.persist();
     }
     Ok(())
+}
+
+/// Gives one file another folder or name. One that still loads gets them at its end.
+pub async fn place(
+    state: &AppState,
+    now: DownloadSummary,
+    folder: Option<&str>,
+    name: Option<&str>,
+) -> Result<(), CommandError> {
+    let name = name.filter(|name| name.trim() != now.filename);
+    if folder.is_none() && name.is_none() {
+        return Ok(());
+    }
+    let name = name.map(validate_filename).transpose()?;
+    // The user may have moved the complete file already and told the list where it is.
+    let here = now
+        .final_path
+        .as_deref()
+        .filter(|_| now.state == DownloadState::Completed)
+        .and_then(|path| std::path::Path::new(path).parent())
+        .map_or(now.dest_dir, |here| here.to_string_lossy().into_owned());
+    let request = RelinkRequest {
+        new_path: join(folder.unwrap_or(&here), &name.unwrap_or(now.filename)),
+        verify_blake3: false,
+        move_file: true,
+    };
+    let moved = with_client(&state.supervisor, |c| async move {
+        c.relink(&now.id, &request).await
+    });
+    moved.await.map(drop)
 }
 
 /// Removes the downloads and what they have loaded. The user never took them, so nothing of them

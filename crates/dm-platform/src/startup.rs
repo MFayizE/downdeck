@@ -239,9 +239,8 @@ fn launch_agent(entry: &StartupEntry) -> String {
 
 /// The rules of the Desktop Entry Specification for `Exec`: the quotes come first, and then every
 /// value of the file has its own escapes.
-#[cfg_attr(windows, allow(dead_code))]
-fn desktop_file(entry: &StartupEntry) -> String {
-    let program = entry.program.to_string_lossy();
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn quoted_for_exec(program: &str) -> String {
     let mut quoted = String::new();
     for c in program.chars() {
         match c {
@@ -251,6 +250,13 @@ fn desktop_file(entry: &StartupEntry) -> String {
             _ => quoted.push(c),
         }
     }
+    quoted
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn desktop_file(entry: &StartupEntry) -> String {
+    let program = entry.program.to_string_lossy();
+    let quoted = quoted_for_exec(&program);
     format!(
         "[Desktop Entry]
 Type=Application

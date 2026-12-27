@@ -16,6 +16,7 @@ use crate::clipboard::ClipboardMonitor;
 use crate::commands::FolderChoice;
 use crate::daemon::Supervisor;
 use crate::notifications::NotificationCoalescer;
+use crate::opened::OpenedList;
 use crate::progress_window::ProgressWindow;
 use crate::save_prompt::SavePrompt;
 use crate::ui_state::UiStore;
@@ -70,8 +71,8 @@ pub struct AppState {
     /// The `HWND` of the main window on Windows; `0` while it is closed.
     pub main_window: AtomicIsize,
     pub main_minimized: AtomicBool,
-    /// Validated URLs received from argv (first launch or a second instance), awaiting the UI.
-    pub pending_urls: Mutex<Vec<String>>,
+    /// Links and files that another program has handed over.
+    pub opened: Arc<OpenedList>,
     /// Single Rust-owned `/v1/events` WebSocket bridge handle.
     pub bridge: Mutex<Option<EventBridge>>,
     /// Coalesced OS notification rate limiter (`<= 1 / 2 s`).
@@ -107,7 +108,7 @@ impl AppState {
         supervisor: Arc<Supervisor>,
         portable: PortableInfo,
         ui: UiStore,
-        initial_urls: Vec<String>,
+        opened: Arc<OpenedList>,
     ) -> Self {
         let initial_clipboard = ui.clipboard_monitor();
         Self {
@@ -120,7 +121,7 @@ impl AppState {
             main_focused: AtomicBool::new(false),
             main_window: AtomicIsize::new(0),
             main_minimized: AtomicBool::new(false),
-            pending_urls: Mutex::new(initial_urls),
+            opened,
             bridge: Mutex::new(None),
             notifications: Mutex::new(NotificationCoalescer::new()),
             basket_recent: Mutex::new(Vec::new()),

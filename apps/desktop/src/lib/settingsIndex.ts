@@ -28,6 +28,7 @@ export const SECTIONS = [
       { id: "watch-folder", label: "Watch folder", words: "torrent metalink text links import automatic" },
       { id: "overwrite", label: "Overwrite existing files", words: "replace rename duplicate" },
       { id: "start-with-computer", label: "Start with the computer", words: "autostart startup boot login sign in windows tray" },
+      { id: "links", label: "Magnet links and torrent files", words: "default program open with bittorrent" },
       { id: "clipboard", label: "Watch the clipboard", words: "copy url link monitor" },
       { id: "ask-where", label: "Ask where to save", words: "browser folder location prompt window" },
       { id: "show-progress", label: "Show the progress of new downloads", words: "window popup status speed" },

@@ -25,12 +25,14 @@ import type {
   HandoffResult,
   HeaderDto,
   InspectedSegmentsPayload,
+  LinkProgramsView,
   LinePlace,
   MediaRecipe,
   NativeHostPlanView,
   NativeHostStatusRowView,
   NetworkInterfaceDto,
   NetworkSettingsDto,
+  OpenedView,
   PortableStatus,
   PostProcSettingsDto,
   PostProcSettingsView,
@@ -120,6 +122,9 @@ export const api = {
   relinkDownload: (args: { id: string; newPath: string; verifyBlake3?: boolean }) =>
     invoke<RelinkView>("relink_download", { args }),
   revealInFolder: (id: string) => invoke<void>("reveal_in_folder", { args: { id } }),
+  /** Gives a complete file another name or folder. A name that is taken gets a number. */
+  moveDownload: (args: { id: string; filename?: string; folder?: FolderChoice }) =>
+    invoke<void>("move_download", { args }),
   openFile: (id: string) => invoke<void>("open_file", { args: { id } }),
   pickFile: () => invoke<{ path: string | null }>("pick_file"),
   getSettings: () => invoke<SettingsViewDto>("get_settings"),
@@ -166,7 +171,8 @@ export const api = {
   getUiPreferences: () => invoke<UiPreferencesView>("get_ui_preferences"),
   updateUiPreferences: (patch: UiPreferencesPatch) =>
     invoke<UiPreferencesView>("update_ui_preferences", { patch }),
-  takePendingUrls: () => invoke<string[]>("take_pending_urls"),
+  /** Links and files that another program has handed over since the last call. */
+  takeOpened: () => invoke<OpenedView>("take_opened"),
   checkForUpdates: () => invoke<UpdateCheckView>("check_for_updates"),
   downloadUpdate: () => invoke<AddUrlResult>("download_update"),
   openDownloadedUpdate: () => invoke<void>("open_downloaded_update"),
@@ -231,6 +237,10 @@ export const api = {
   getStartWithComputer: () => invoke<StartupView>("get_start_with_computer"),
   setStartWithComputer: (enabled: boolean) =>
     invoke<StartupView>("set_start_with_computer", { args: { enabled } }),
+  /** `null`: the portable version, or the system does not tell. */
+  getLinkPrograms: () => invoke<LinkProgramsView | null>("get_link_programs"),
+  openLinksHere: (kind: keyof LinkProgramsView) =>
+    invoke<LinkProgramsView | null>("open_links_here", { args: { kind } }),
 
   // Phase 5 M5.4 commands (main window only; never drop-basket)
   getNetworkSettings: () => invoke<NetworkSettingsDto>("get_network_settings"),
@@ -273,6 +283,11 @@ export const api = {
   getAppInfo: () => invoke<AppInfoView>("get_app_info"),
   enqueueTorrentFile: (folder?: FolderChoice) =>
     invoke<EnqueueFileResult>("enqueue_torrent_file", { args: folder ? { folder } : {} }),
+  /** Adds a file that another program has handed over. */
+  enqueueOpenedTorrent: (opened: number, seedRatio: number, folder?: FolderChoice) =>
+    invoke<EnqueueFileResult>("enqueue_torrent_file", {
+      args: { opened, seedRatio, ...(folder && { folder }) },
+    }),
   /** Adds the torrent of a `.torrent` file that was downloaded, in the same folder. */
   startTorrentFile: (downloadId: string) =>
     invoke<EnqueueFileResult>("enqueue_torrent_file", { args: { downloadId } }),
@@ -311,8 +326,7 @@ export const api = {
     listen<boolean>("show-progress-changed", (e) => cb(e.payload)),
   onThemeChanged: (cb: (theme: ThemePref) => void): Promise<UnlistenFn> =>
     listen<ThemePref>("theme-changed", (e) => cb(e.payload)),
-  onExternalUrls: (cb: (urls: string[]) => void): Promise<UnlistenFn> =>
-    listen<string[]>("external-urls", (e) => cb(e.payload)),
+  onOpened: (cb: () => void): Promise<UnlistenFn> => listen("opened", () => cb()),
   onPowerCountdown: (cb: (payload: PowerCountdownPayload) => void): Promise<UnlistenFn> =>
     listen<PowerCountdownPayload>("power-countdown", (e) => cb(e.payload)),
   onClipboardUrl: (cb: (payload: { url: string }) => void): Promise<UnlistenFn> =>

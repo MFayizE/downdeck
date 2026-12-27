@@ -13,6 +13,7 @@ pub mod error;
 pub mod metered;
 pub mod motw;
 pub mod net;
+pub mod openers;
 pub mod paths;
 pub mod process;
 pub mod startup;

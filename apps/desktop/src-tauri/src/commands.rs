@@ -32,6 +32,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
+use crate::link_programs::{self, Left, LinkKind, LinkProgramsView};
+use crate::opened::OpenedView;
 use crate::progress_window::{self, ArrangeProgressArgs, ProgressOptionsArgs, ProgressWindowView};
 use crate::save_prompt::{self, FinishSaveArgs, SavePromptView};
 use crate::startup::{self, StartupView};
@@ -1638,6 +1640,24 @@ pub async fn relink_download(
     relink_impl(&state.supervisor, args).await
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MoveArgs {
+    pub id: String,
+    pub filename: Option<String>,
+    /// Absent: it stays in its folder.
+    pub folder: Option<FolderChoice>,
+}
+
+/// Renames or moves a file. The web view sends no path.
+#[tauri::command]
+pub async fn move_download(state: State<'_, AppState>, args: MoveArgs) -> Result<(), CommandError> {
+    let folder = folder_path(&state, args.folder)?;
+    let id = validate_download_id(&args.id)?;
+    let now = save_prompt::look_up(&state, id).await?;
+    save_prompt::place(&state, now, folder.as_deref(), args.filename.as_deref()).await
+}
+
 /// Reveals a daemon-owned download path in the OS file manager strictly from Rust.
 /// Accepts ONLY a validated `download_id` (never a raw path from JS).
 #[tauri::command]
@@ -2093,14 +2113,10 @@ pub fn get_portable_status(state: State<'_, AppState>) -> PortableStatus {
     )
 }
 
-/// Returns (and clears) URLs forwarded from argv by a second launch or the first launch.
+/// The links and files that another program has handed over since the last call.
 #[tauri::command]
-pub fn take_pending_urls(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .pending_urls
-        .lock()
-        .map(|mut urls| std::mem::take(&mut *urls))
-        .unwrap_or_default()
+pub fn take_opened(state: State<'_, AppState>) -> OpenedView {
+    state.opened.take()
 }
 
 /// Explicit quit that leaves the daemon running.
@@ -3537,6 +3553,40 @@ pub fn set_start_with_computer(
         .map_err(|message| CommandError::Internal { message })
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenLinksHereArgs {
+    pub kind: LinkKind,
+}
+
+/// Which programs open magnet links and `.torrent` files. Asks the system, so not on the main thread.
+#[tauri::command]
+pub async fn get_link_programs(
+    state: State<'_, AppState>,
+) -> Result<Option<LinkProgramsView>, CommandError> {
+    let portable = state.portable.portable;
+    blocking(move || Ok(link_programs::view(portable))).await
+}
+
+/// Lets Downdeck open one kind from now on. Where the system leaves the choice to the user, its
+/// settings open.
+#[tauri::command]
+pub async fn open_links_here<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: OpenLinksHereArgs,
+) -> Result<Option<LinkProgramsView>, CommandError> {
+    let portable = state.portable.portable;
+    let internal = |message| CommandError::Internal { message };
+    let left = blocking(move || link_programs::take(portable, args.kind).map_err(internal)).await?;
+    if let Left::Choose(page) = left {
+        app.opener()
+            .open_url(page, None::<&str>)
+            .map_err(|_| internal("The settings of the system could not be opened.".to_owned()))?;
+    }
+    blocking(move || Ok(link_programs::view(portable))).await
+}
+
 const MAX_OPENSSH_PUBKEY_BYTES: usize = 4096;
 const MAX_METALINK_INPUT_BYTES: usize = 1_048_576;
 const MAX_TORRENT_INPUT_BYTES: usize = 24 * 1024 * 1024;
@@ -4140,6 +4190,9 @@ pub struct EnqueueTorrentFileArgs {
     pub folder: Option<FolderChoice>,
     /// The complete download that is the file. Then nobody is asked, and its own folder counts.
     pub download_id: Option<String>,
+    /// The place of a file that another program has handed over.
+    pub opened: Option<usize>,
+    pub seed_ratio: Option<f64>,
 }
 
 /// The new download, or `cancelled` when the user closed the file picker.
@@ -4376,7 +4429,7 @@ pub struct AppInfoView {
 
 /// Text from a file or a server: no control characters, no characters that turn the reading
 /// direction, and a bounded length.
-fn display_text(raw: &str) -> String {
+pub(crate) fn display_text(raw: &str) -> String {
     raw.chars()
         .filter(|c| {
             !c.is_control()
@@ -4499,6 +4552,7 @@ pub async fn enqueue_torrent_file_impl(
     sup: &Supervisor,
     path: std::path::PathBuf,
     dest_dir: Option<String>,
+    seed_ratio: Option<f64>,
 ) -> Result<AddUrlResult, CommandError> {
     let text = blocking(move || {
         read_chosen(&path, &["torrent"], MAX_TORRENT_FILE_BYTES)
@@ -4509,7 +4563,7 @@ pub async fn enqueue_torrent_file_impl(
         magnet_or_torrent_b64: text,
         dest_dir,
         selected_files: None,
-        seed_ratio: None,
+        seed_ratio,
         allow_lan_peers: None,
         allow_private_network: None,
     })?;
@@ -4752,16 +4806,21 @@ pub async fn enqueue_torrent_file<R: Runtime>(
 ) -> Result<EnqueueFileResult, CommandError> {
     if let Some(id) = args.download_id {
         let (path, folder) = downloaded_file(&state.supervisor, &id).await?;
-        return enqueue_torrent_file_impl(&state.supervisor, path, folder)
+        return enqueue_torrent_file_impl(&state.supervisor, path, folder, None)
             .await
             .map(EnqueueFileResult::added);
     }
     let dest_dir = folder_path(&state, args.folder)?;
-    let filter = Some(("Torrent", &["torrent"][..]));
-    let Some(path) = pick_existing(&app, "Choose a .torrent file", filter).await? else {
+    let path = if let Some(place) = args.opened {
+        state.opened.torrent(place)
+    } else {
+        let filter = Some(("Torrent", &["torrent"][..]));
+        pick_existing(&app, "Choose a .torrent file", filter).await?
+    };
+    let Some(path) = path else {
         return Ok(EnqueueFileResult::cancelled());
     };
-    enqueue_torrent_file_impl(&state.supervisor, path, dest_dir)
+    enqueue_torrent_file_impl(&state.supervisor, path, dest_dir, args.seed_ratio)
         .await
         .map(EnqueueFileResult::added)
 }

@@ -14,12 +14,12 @@ use tauri::{
 use url::Url;
 
 use crate::notifications::{NotificationMessage, send_os_notification};
+use crate::opened;
 use crate::state::AppState;
 use crate::ui_state::{
     BASKET_SIZE, EXTRACT_HEIGHT, MonitorRect, PROGRESS_FRAME, PROGRESS_HEIGHTS, PROGRESS_SIZE,
     SAVE_SIZE, corner, place_small, top_after_resize, validate_geometry,
 };
-use crate::validate::validate_offered_link;
 
 /// Label of the single main window (`tauri.conf.json` sets `"create": false`).
 pub const MAIN_LABEL: &str = "main";
@@ -51,16 +51,6 @@ pub fn is_allowed_navigation(url: &Url) -> bool {
         target,
         ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None)
     ) || (cfg!(debug_assertions) && target == ("http", Some("127.0.0.1"), Some(1420)))
-}
-
-/// Extracts the links from a forwarded `argv` (skipping `argv[0]`). Flags, files, and anything that
-/// is no `http`, `https` or magnet link of at most 8 KiB are dropped.
-#[must_use]
-pub fn validate_forwarded_args<S: AsRef<str>>(argv: &[S]) -> Vec<String> {
-    argv.iter()
-        .skip(1)
-        .filter_map(|arg| validate_offered_link(arg.as_ref()).ok())
-        .collect()
 }
 
 fn monitor_rects<R: Runtime>(app: &AppHandle<R>) -> Vec<MonitorRect> {
@@ -274,10 +264,10 @@ fn say_once_that_it_goes_on<R: Runtime>(app: &AppHandle<R>) {
         } else {
             "next to the clock"
         };
-        let message = NotificationMessage {
-            title: "Downdeck is still running".to_owned(),
-            body: format!("Downloads go on. Use the icon {place} to open or quit Downdeck."),
-        };
+        let message = NotificationMessage::new(
+            "Downdeck is still running",
+            format!("Downloads go on. Use the icon {place} to open or quit Downdeck."),
+        );
         send_os_notification(app, &message);
     }
 }
@@ -671,21 +661,27 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// `tauri-plugin-single-instance` callback: validate forwarded URLs, queue them for the UI (never
-/// silently enqueue), and restore/focus or recreate the main window.
-pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
-    if argv.iter().any(|arg| arg == BACKGROUND_FLAG) {
+/// Tells the main window to fetch what is in [`AppState::opened`].
+pub const OPENED_EVENT: &str = "opened";
+
+/// `tauri-plugin-single-instance` callback: `folder` is where the second start came from.
+pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String], folder: &str) {
+    if opened::options(argv)
+        .iter()
+        .any(|arg| arg == BACKGROUND_FLAG)
+    {
         return;
     }
-    let urls = validate_forwarded_args(argv);
-    if !urls.is_empty() {
-        if let Some(state) = app.try_state::<AppState>()
-            && let Ok(mut pending) = state.pending_urls.lock()
-        {
-            pending.extend(urls.iter().cloned());
-        }
-        let _ = app.emit("external-urls", &urls);
+    if let Some(state) = app.try_state::<AppState>() {
+        state.opened.add(opened::from_args(argv, folder.as_ref()));
     }
+    show_opened(app);
+}
+
+/// Shows the main window with what another program has handed over. Nothing is ever added without the
+/// user: the window asks first.
+pub fn show_opened<R: Runtime>(app: &AppHandle<R>) {
+    let _ = app.emit(OPENED_EVENT, ());
     let _ = show_main_window(app);
 }
 
@@ -733,35 +729,5 @@ mod tests {
         ] {
             assert!(!allowed(bad), "{bad} must be denied");
         }
-    }
-
-    #[test]
-    fn forwarded_args_keep_only_links() {
-        let argv = [
-            "C:\\Program Files\\downdeck-desktop.exe",
-            "--portable",
-            "https://example.com/a.iso",
-            "-h",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "not a url",
-            "http://cdn.example.org/b.zip",
-            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-            "--url=https://example.com/c",
-        ];
-        assert_eq!(
-            validate_forwarded_args(&argv),
-            vec![
-                "https://example.com/a.iso".to_owned(),
-                "http://cdn.example.org/b.zip".to_owned(),
-                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned()
-            ]
-        );
-        let huge = format!("https://example.com/{}", "a".repeat(9000));
-        assert_eq!(
-            validate_forwarded_args(&["exe", huge.as_str()]),
-            Vec::<String>::new()
-        );
-        assert_eq!(validate_forwarded_args::<&str>(&[]), Vec::<String>::new());
     }
 }

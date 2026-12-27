@@ -6,6 +6,7 @@ import { shortWork } from "./checkLabels";
 import AddUrlDialog from "./components/dialogs/AddUrlDialog.svelte";
 import ConvertDialog from "./components/dialogs/ConvertDialog.svelte";
 import ExtractDialog from "./components/dialogs/ExtractDialog.svelte";
+import MoveDialog from "./components/dialogs/MoveDialog.svelte";
 import QueueDialog from "./components/dialogs/QueueDialog.svelte";
 import ArchivePasswords from "./components/settings/ArchivePasswords.svelte";
 import QueueSettings from "./components/settings/QueueSettings.svelte";
@@ -446,5 +447,63 @@ describe("the list while files are extracted", () => {
     vi.spyOn(api, "getPostprocSettings");
     await expect(deck.loadSettings()).resolves.toBeUndefined();
     expect(deck.queues).toEqual([]);
+  });
+});
+
+describe("a finished file", () => {
+  const labels = (rows: DownloadRow[], work = noWork()) =>
+    commandsFor(rows, rows.map((r) => r.id), mockActions(), work).map((c) => c.label);
+  const show = (rows: DownloadRow[]) => {
+    const props = { rows, onMoved: vi.fn(), onClose: vi.fn() };
+    render(MoveDialog, props);
+    return props;
+  };
+
+  it("can be renamed and moved, unless something still needs it", () => {
+    expect(labels([row()])).toContain("Rename or move…");
+    expect(labels([row(), row({ id: "b" })])).toContain("Move 2…");
+    expect(labels([row(loading)])).not.toContain("Rename or move…");
+    expect(labels([row({ filePresence: "Missing" })])).not.toContain("Rename or move…");
+  });
+
+  it("gets a new name in the same folder", async () => {
+    const props = show([row()]);
+    const name = screen.getByLabelText<HTMLInputElement>("Name");
+    await fireEvent.focus(name);
+    // The ending stays when the user types at once.
+    expect([name.selectionStart, name.selectionEnd]).toEqual([0, "photos".length]);
+    await fireEvent.input(name, { target: { value: " holiday.zip " } });
+    await fireEvent.click(button("Save"));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+    expect(sent("move_download")).toEqual([{ id: "a", filename: "holiday.zip" }]);
+    expect(props.onMoved).toHaveBeenCalled();
+  });
+
+  it("changes nothing without a choice", async () => {
+    const props = show([row()]);
+    await fireEvent.click(button("Save"));
+    expect(props.onClose).toHaveBeenCalled();
+    expect(sent("move_download")).toEqual([]);
+  });
+
+  it("moves with others, and says which one stayed", async () => {
+    answers.pick_directory = () => ({ path: "E:/Films", cancelled: false });
+    answers.move_download = ({ id }: { id: string }) => {
+      if (id === "a") refuse("There is not enough space on this drive.")();
+    };
+    const props = show([row(), row({ id: "b", filename: "b.zip", destDir: "D:/Other" })]);
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.getByDisplayValue("Each file in its own folder")).toBeTruthy();
+    await fireEvent.click(button("Browse…"));
+    expect(await screen.findByDisplayValue("E:/Films")).toBeTruthy();
+    await fireEvent.click(button("Save"));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "photos.zip: There is not enough space on this drive.",
+    );
+    expect(sent("move_download")).toEqual([
+      { id: "a", folder: "picked" },
+      { id: "b", folder: "picked" },
+    ]);
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 });

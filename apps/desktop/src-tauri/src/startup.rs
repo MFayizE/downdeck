@@ -9,8 +9,8 @@ use crate::window::BACKGROUND_FLAG;
 
 /// The identifier and the name of the product. The uninstaller for Windows, which Tauri makes, removes
 /// the entry with the name of the product.
-const ID: &str = "io.github.mfayize.downdeck";
-const NAME: &str = "Downdeck";
+pub const ID: &str = "io.github.mfayize.downdeck";
+pub const NAME: &str = "Downdeck";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

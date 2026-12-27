@@ -15,6 +15,7 @@ export const mockActions = () =>
     startTorrent: vi.fn(),
     refresh: vi.fn(),
     relink: vi.fn(),
+    move: vi.fn(),
     handOff: vi.fn(),
     extract: vi.fn(),
     stopWork: vi.fn(),

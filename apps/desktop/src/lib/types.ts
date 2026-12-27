@@ -49,6 +49,23 @@ export interface StartupView {
   on: boolean;
 }
 
+/** The program that opens a kind of link or file; `name` is there for another one. */
+export interface OpenerView {
+  opener: "downdeck" | "other" | "nobody";
+  name?: string;
+}
+
+export interface LinkProgramsView {
+  magnet: OpenerView;
+  torrent: OpenerView;
+}
+
+/** What another program has handed over. A file is known by its place, and never by its path. */
+export interface OpenedView {
+  links: string[];
+  torrents: { place: number; name: string }[];
+}
+
 export interface UiPreferencesView {
   theme: ThemePref;
   density: DensityPref;

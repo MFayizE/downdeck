@@ -216,6 +216,32 @@ describe("Smart add dialog (M8.2)", () => {
     await waitFor(() => expect(sent("enqueue_torrent_file")).toEqual([{ folder: { recent: 1 } }]));
   });
 
+  it("adds a torrent file that another program has handed over", async () => {
+    let left = 1;
+    const { props, rerender } = openDialog("", {
+      enqueue_torrent_file: ({ opened }: { opened: number }) => {
+        if (opened === 8 && left-- > 0) throw { kind: "validation", message: "Not a torrent." };
+        return { cancelled: false, added };
+      },
+    });
+    const torrents = [
+      { place: 7, name: "a.torrent" },
+      { place: 8, name: "b.torrent" },
+    ];
+    await rerender({ ...props, torrents });
+    await fireEvent.click(await screen.findByRole("button", { name: "E:/Media" }));
+    await fireEvent.click(button("Add 2 downloads"));
+    expect((await screen.findByRole("alert")).textContent).toBe("b.torrent: Not a torrent.");
+    expect(props.onAdded).toHaveBeenCalledWith([added]);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // The first one is not added again.
+    await add();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+    const file = (opened: number) => ({ opened, seedRatio: 0, folder: { recent: 1 } });
+    expect(sent("enqueue_torrent_file")).toEqual([file(7), file(8), file(8)]);
+  });
+
   it("adds a stream with the chosen quality and audio", async () => {
     const url = "https://example.com/live/index.m3u8?t=1";
     openDialog(url, {

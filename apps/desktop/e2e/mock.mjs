@@ -177,7 +177,7 @@ export function mockTauri(options) {
     }),
     get_ui_preferences: () => prefs,
     update_ui_preferences: ({ patch }) => Object.assign(prefs, patch),
-    take_pending_urls: () => [],
+    take_opened: () => ({ links: [], torrents: [] }),
     get_stats: () => ({
       countsByState: count("state"),
       countsByCategory: count("category"),

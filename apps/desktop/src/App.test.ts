@@ -88,8 +88,8 @@ describe("App shell (M2.3)", () => {
             sort: { field: "createdAt", dir: "desc" },
             silentMode: false,
           };
-        case "take_pending_urls":
-          return [];
+        case "take_opened":
+          return { links: [], torrents: [] };
         case "get_start_with_computer":
           return { available: true, on: false };
         case "set_start_with_computer":
@@ -664,6 +664,7 @@ describe("App shell (M2.3)", () => {
         "Pause 1",
         "Download 1 first",
         "Limit speed 2…",
+        "Move 1…",
         "Send 2 to another computer…",
         "Copy 3 URLs",
         "Cancel 2",
@@ -781,6 +782,39 @@ describe("App shell (M2.3)", () => {
       expect(await screen.findByDisplayValue("https://example.com/dropped.zip")).toBeTruthy();
     });
 
+    it("asks about links and files that another program hands over", async () => {
+      const magnet = `magnet:?xt=urn:btih:${"a".repeat(40)}`;
+      let waiting = { links: [magnet], torrents: [{ place: 0, name: "film.torrent" }] };
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+        if (cmd === "enqueue_torrent_file") return { cancelled: true, added: null };
+        if (cmd === "enqueue_torrent") return { id: "1", state: "Queued", duplicateOf: null };
+        if (cmd !== "take_opened") return base?.(cmd, ...rest);
+        const now = waiting;
+        waiting = { links: [], torrents: [] };
+        return now;
+      });
+      cleanup();
+      render(App);
+      expect(await screen.findByDisplayValue(magnet)).toBeTruthy();
+      expect(screen.getByText("film.torrent")).toBeTruthy();
+
+      // One more while the window is open. Each one is fetched, and nothing is added unasked.
+      waiting = { links: [], torrents: [{ place: 1, name: "second.torrent" }] };
+      const calls = listenMock.mock.calls as unknown as [string, () => void][];
+      calls.filter(([name]) => name === "opened").at(-1)?.[1]();
+      expect(await screen.findByText("film.torrent, second.torrent")).toBeTruthy();
+      expect(screen.getByDisplayValue(magnet)).toBeTruthy();
+      const sent = invokeMock.mock.calls.map(([cmd]) => cmd as string);
+      expect(sent.filter((cmd) => cmd.startsWith("enqueue_"))).toEqual([]);
+      await fireEvent.click(screen.getByRole("button", { name: "Add 3 downloads" }));
+      await waitFor(() =>
+        expect(invokeMock).toHaveBeenCalledWith("enqueue_torrent_file", {
+          args: { opened: 1, seedRatio: 0 },
+        }),
+      );
+    });
+
     it("offers quick actions in the row", async () => {
       const book = within(rowOf("book.pdf"));
       expect(book.queryByLabelText("Pause")).toBeNull();
@@ -852,7 +886,7 @@ describe("App shell (M2.3)", () => {
           silentMode: false,
         };
       }
-      if (cmd === "take_pending_urls") return [];
+      if (cmd === "take_opened") return { links: [], torrents: [] };
       if (cmd === "native_host_status" || cmd === "list_sidecars") return [];
       return null;
     });

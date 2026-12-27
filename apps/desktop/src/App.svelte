@@ -10,6 +10,7 @@
   import ExtractDialog from "./lib/components/dialogs/ExtractDialog.svelte";
   import HandoffDialog from "./lib/components/dialogs/HandoffDialog.svelte";
   import DetailsHost from "./lib/components/details/DetailsHost.svelte";
+  import MoveDialog from "./lib/components/dialogs/MoveDialog.svelte";
   import PowerCountdownModal from "./lib/components/dialogs/PowerCountdownModal.svelte";
   import QueueDialog from "./lib/components/dialogs/QueueDialog.svelte";
   import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
@@ -48,6 +49,7 @@
     DiskSpaceView,
     DownloadRow,
     HandoffResult,
+    OpenedView,
     PortableStatus,
     PowerCountdownPayload,
     SessionPowerAction,
@@ -84,6 +86,7 @@
 
   // Open dialogs. A value is what the dialog is about.
   let addText = $state<string | null>(null);
+  let addTorrents = $state.raw<OpenedView["torrents"]>([]);
   let settingsAt = $state<SettingsTarget | null>(null);
   let refreshRow = $state<DownloadRow | null>(null);
   let relinkRow = $state<DownloadRow | null>(null);
@@ -91,6 +94,7 @@
   let extractRows = $state.raw<DownloadRow[]>([]);
   let convertRow = $state.raw<DownloadRow | null>(null);
   let queueRows = $state.raw<DownloadRow[]>([]);
+  let moveRows = $state.raw<DownloadRow[]>([]);
   let changing = $state.raw<{ rows: DownloadRow[]; share: boolean } | null>(null);
   let signInRows = $state.raw<DownloadRow[]>([]);
   let deletion = $state.raw<{ ids: string[]; forGood: boolean } | null>(null);
@@ -136,6 +140,19 @@
   const openAdd = (text = "") => {
     addText = text;
   };
+  const closeAdd = () => {
+    addText = null;
+    addTorrents = [];
+  };
+
+  /** Asks about what another program has handed over. `false`: there is nothing. */
+  async function askAboutOpened() {
+    const { links, torrents } = await api.takeOpened();
+    if (links.length + torrents.length === 0) return false;
+    addTorrents = [...addTorrents, ...torrents];
+    openAdd(links.join("\n"));
+    return true;
+  }
 
   async function retryConnection() {
     const state = await notices.attempt(api.retryDaemon(), "The daemon does not answer.");
@@ -276,6 +293,7 @@
     stopWork: (rows) => void deck.stopWork(rows),
     convert: (row) => (convertRow = row),
     moveToQueue: (rows) => (queueRows = rows),
+    move: (rows) => (moveRows = rows),
     arrange: (ids, place) => void deck.arrange(ids, place),
     limit: (rows) => (changing = { rows, share: false }),
     share: (rows) => (changing = { rows, share: true }),
@@ -416,9 +434,7 @@
       api.onSilentModeChanged((silent) => (prefs.silentMode = silent)),
       api.onAskWhereToSaveChanged((ask) => (prefs.askWhereToSave = ask)),
       api.onShowProgressChanged((show) => (prefs.showProgress = show)),
-      api.onExternalUrls((urls) => {
-        if (urls[0]) openAdd(urls[0]);
-      }),
+      api.onOpened(() => void askAboutOpened()),
       api.onPowerCountdown((payload) => {
         powerCountdown = payload;
         powerAction = "none";
@@ -441,18 +457,17 @@
       api.onResync((payload) => deck.resync(payload)),
     ]);
     try {
-      const [connection, portableStatus, stored, pending] = await Promise.all([
+      const [connection, portableStatus, stored, asked] = await Promise.all([
         api.getConnectionState(),
         api.getPortableStatus(),
         api.getUiPreferences(),
-        api.takePendingUrls(),
+        askAboutOpened(),
       ]);
       if (!told) deck.connection = connection;
       portable = portableStatus;
       prefs.load(stored);
       void checkBrowsers();
-      if (pending[0]) openAdd(pending[0]);
-      else startOpen = !prefs.welcomeSeen;
+      startOpen = !asked && !prefs.welcomeSeen;
     } catch {
       // What the shell does not tell stays as it is.
     }
@@ -633,14 +648,15 @@
 {#if addText !== null}
   <AddUrlDialog
     initialText={addText}
+    torrents={addTorrents}
     queues={deck.queues}
     autoExtract={deck.autoExtract}
     hasVideoHelper={helpers.rows.length === 0 || usable(helpers.row("yt-dlp"))}
     onGetHelper={() => {
-      addText = null;
+      closeAdd();
       settingsAt = "media-tools";
     }}
-    onClose={() => (addText = null)}
+    onClose={closeAdd}
     onAdded={(added) => void deck.added(added)}
     onProblem={(message) => notices.show(message, "err")}
   />
@@ -695,6 +711,17 @@
     queues={deck.queues}
     onMoved={() => void deck.refresh()}
     onClose={() => (queueRows = [])}
+  />
+{/if}
+
+{#if moveRows.length > 0}
+  <MoveDialog
+    rows={moveRows}
+    onMoved={() => {
+      void deck.refresh();
+      if (inspector.id) void inspector.reload(inspector.id);
+    }}
+    onClose={() => (moveRows = [])}
   />
 {/if}
 

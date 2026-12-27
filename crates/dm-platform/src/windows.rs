@@ -1238,6 +1238,82 @@ pub fn hkcu_delete_subkey(subkey: &str) -> Result<bool, PlatformError> {
     Ok(true)
 }
 
+/// What Windows can tell about the program that opens a kind of link or of file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssociationText {
+    /// The path of its program file.
+    Program,
+    /// The name that Windows shows.
+    Name,
+    /// The name of the type.
+    Type,
+}
+
+/// `name` is the scheme of a link or the ending of a file. The choice of the user counts, as it does
+/// for a click. `None`: no program opens it, or the program does not have what is asked for.
+pub fn association(
+    name: &str,
+    is_link: bool,
+    what: AssociationText,
+) -> Result<Option<String>, PlatformError> {
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCF_NONE, ASSOCSTR_EXECUTABLE,
+        ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID, AssocQueryStringW,
+    };
+
+    let name = to_wide_null(OsStr::new(name))?;
+    let open = to_wide_null(OsStr::new("open"))?;
+    let flags = ASSOCF_INIT_IGNOREUNKNOWN
+        | if is_link {
+            ASSOCF_IS_PROTOCOL
+        } else {
+            ASSOCF_NONE
+        };
+    let what = match what {
+        AssociationText::Program => ASSOCSTR_EXECUTABLE,
+        AssociationText::Name => ASSOCSTR_FRIENDLYAPPNAME,
+        AssociationText::Type => ASSOCSTR_PROGID,
+    };
+    // Longer than any path that the shell of Windows takes.
+    let mut text = [0u16; 2048];
+    let mut len = 2048u32;
+    // SAFETY: both names are NUL-terminated UTF-16, and `text` has room for `len` units.
+    let result = unsafe {
+        AssocQueryStringW(
+            flags,
+            what,
+            name.as_ptr(),
+            open.as_ptr(),
+            text.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    if result != 0 {
+        return Ok(None);
+    }
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
+    let text = String::from_utf16_lossy(text.get(..end).unwrap_or_default());
+    Ok(Some(text).filter(|text| !text.is_empty()))
+}
+
+/// Tells Windows to read again which programs open what.
+pub fn associations_changed() {
+    use windows_sys::Win32::UI::Shell::{
+        SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify,
+    };
+
+    #[allow(clippy::cast_possible_wrap)]
+    // SAFETY: this event has no items, so both pointers are null.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST | SHCNF_FLUSH,
+            ptr::null(),
+            ptr::null(),
+        );
+    }
+}
+
 fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
     let mut wide: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for unit in s.encode_wide() {

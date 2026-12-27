@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use dm_core::sanitize::SafeDestPath;
 use dm_core::traits::MetadataStore as _;
 use dm_ipc::ApiError;
 use dm_protocol::ErrorCode;
@@ -87,12 +88,16 @@ impl DownloadManager {
     pub(super) async fn place_torrent(
         self: &Arc<Self>,
         row: &DownloadSummary,
-        folder: &Path,
+        wanted: &SafeDestPath,
     ) -> Result<bool, ApiError> {
         if !is_torrent(row) {
             return Ok(false);
         }
-        if folder == Path::new(&row.dest_dir) {
+        let folder = wanted.dest_dir();
+        // A name can be chosen only for a complete file.
+        let is_new_name =
+            row.state == DownloadState::Completed && wanted.filename() != row.filename;
+        if folder == Path::new(&row.dest_dir) && !is_new_name {
             return Ok(true);
         }
         match row.state {

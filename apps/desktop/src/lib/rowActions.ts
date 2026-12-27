@@ -33,6 +33,8 @@ export interface RowActions {
   reveal: (id: string) => void;
   refresh: (row: DownloadRow) => void;
   relink: (row: DownloadRow) => void;
+  /** Asks for the new name and folder first. */
+  move: (rows: DownloadRow[]) => void;
   handOff: (rows: DownloadRow[]) => void;
   /** Asks for the password first. */
   extract: (rows: DownloadRow[]) => void;
@@ -84,6 +86,7 @@ export type CommandId =
   | "unshare"
   | "refresh"
   | "relink"
+  | "move"
   | "handOff"
   | "inspect"
   | "copy"
@@ -166,6 +169,9 @@ export function commandsFor(
   add("queue", "Move# to queue…", "layers", queueable, actions.moveToQueue);
   add("refresh", "New link…", "refresh", one.filter(canRefresh), each(actions.refresh));
   add("relink", "Locate file…", "link", one.filter(canRelink), each(actions.relink));
+  // What others load now has to stay where it is.
+  const movable = complete.filter((r) => idle(r) && !isShared(r));
+  add("move", several ? "Move#…" : "Rename or move…", "folder", movable, actions.move);
   const sendable = rows.filter(canHandOff);
   add("handOff", "Send# to another computer…", "server", sendable, actions.handOff);
   add("inspect", "Details", "info", one, each(actions.inspect));
