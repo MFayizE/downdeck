@@ -312,7 +312,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(context)?;
 
-    app.run(|app, event| match event {
+    app.run(move |app, event| match event {
         RunEvent::ExitRequested { code, api, .. } => {
             let explicit = app
                 .try_state::<AppState>()
