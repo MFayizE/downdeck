@@ -105,7 +105,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, download: &DownloadDetail, why: Why)
     };
     let summary = &download.summary;
     // The app itself loads updates, and says so where the user asked for them.
-    if !state.ui.shows_progress() || download.tags.iter().any(|tag| tag == "updater") {
+    if !state.ui.shows_progress() || crate::self_update::is_own(download) {
         return;
     }
     let is_open = crate::window::progress_window(app).is_some();

@@ -468,25 +468,12 @@ describe("settings", () => {
     expect(screen.getByText("Not found on this computer: Brave, Firefox")).toBeTruthy();
   });
 
-  const update = {
-    currentVersion: "0.1.0",
-    latestVersion: "0.2.0" as string | null,
-    updateAvailable: true,
-    releasedAt: null,
-    notes: null,
-    sha256: null,
-    sizeBytes: null,
-    keyStatus: "release",
-    message: "A verified update is available.",
-  };
-
-  it("offers the installer only after the update was downloaded", async () => {
+  it("updates Downdeck where that is possible, and shows the page of the release", async () => {
     const none = { installed: "0.1.0", latest: "0.1.0", update_available: false, download_bytes: 0 };
     const look = vi.spyOn(api, "checkSidecarUpdate").mockRejectedValueOnce({ message: "offline" });
-    const check = vi.spyOn(api, "checkForUpdates");
     const page = vi.spyOn(api, "openReleasePage").mockResolvedValue(undefined);
-    vi.spyOn(api, "downloadUpdate").mockResolvedValue(undefined as never);
-    const run = vi.spyOn(api, "openDownloadedUpdate").mockResolvedValue(undefined as never);
+    const info = vi.spyOn(api, "getAppInfo");
+    const install = vi.spyOn(api, "installUpdate");
     await open("updates");
     await fireEvent.click(button("Check for updates"));
     expect((await screen.findByRole("alert")).textContent).toBe("offline");
@@ -494,24 +481,30 @@ describe("settings", () => {
     look.mockResolvedValueOnce(none);
     await fireEvent.click(button("Check for updates"));
     await screen.findByText("This is the newest version.");
-    expect(check).not.toHaveBeenCalled();
 
-    // Without the key in the build there is only the page.
+    // The portable version, or a build without the key.
     look.mockResolvedValue({ ...none, latest: "0.2.0", update_available: true });
-    check.mockResolvedValueOnce({ ...update, updateAvailable: false, keyStatus: "unconfigured" } as never);
     await fireEvent.click(button("Check for updates"));
     await fireEvent.click(await screen.findByRole("button", { name: "What is new" }));
     expect(page).toHaveBeenCalledWith("0.2.0");
-    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("button", { name: "Download update" })).toBeNull();
+    expect(screen.getByText("Downdeck 0.2.0 is available.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
 
-    check.mockResolvedValueOnce(update as never);
+    info.mockResolvedValue({ desktopVersion: "0.1.0", canUpdate: true } as never);
     await fireEvent.click(button("Check for updates"));
-    const download = await screen.findByRole("button", { name: "Download update" });
-    expect(screen.queryByRole("button", { name: "Open installer" })).toBeNull();
-    await fireEvent.click(download);
-    await fireEvent.click(await screen.findByRole("button", { name: "Open installer" }));
-    await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    const update = await screen.findByRole("button", { name: "Update now" });
+    install.mockRejectedValueOnce({ message: "GitHub does not answer. Try it again later." });
+    await fireEvent.click(update);
+    await screen.findByText("GitHub does not answer. Try it again later.");
+
+    let done: (text: string) => void = () => {};
+    install.mockReturnValueOnce(new Promise((resolve) => (done = resolve)));
+    await fireEvent.click(update);
+    await screen.findByText("Loading Downdeck 0.2.0. After that, Downdeck starts again.");
+    expect(update).toHaveProperty("disabled", true);
+    done("The new version is ready. Downdeck closes and starts again.");
+    await screen.findByText("The new version is ready. Downdeck closes and starts again.");
+    expect(install.mock.calls).toEqual([[], []]);
   });
 
   it("opens the list of shortcuts", async () => {

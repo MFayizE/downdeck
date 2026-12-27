@@ -26,6 +26,7 @@ pub mod opened;
 pub mod portable;
 pub mod progress_window;
 pub mod save_prompt;
+pub mod self_update;
 pub mod startup;
 pub mod state;
 pub mod tray;
@@ -191,9 +192,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::open_downdeck,
             commands::set_speed_limit,
             commands::take_opened,
-            commands::check_for_updates,
-            commands::download_update,
-            commands::open_downloaded_update,
+            commands::install_update,
             commands::native_host_status,
             commands::native_host_install_plan,
             commands::native_host_install,

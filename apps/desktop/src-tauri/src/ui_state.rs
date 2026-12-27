@@ -259,6 +259,8 @@ pub struct UiState {
     pub helpers_wanted: Vec<String>,
     /// The user has been told once that Downdeck goes on when its window is closed.
     pub tray_hint_shown: bool,
+    /// The highest version that a signed list has offered. An older list is not taken after that.
+    pub newest_version_seen: Option<String>,
 }
 
 impl Default for UiState {
@@ -290,6 +292,7 @@ impl Default for UiState {
             welcome_seen: false,
             helpers_wanted: Vec::new(),
             tray_hint_shown: false,
+            newest_version_seen: None,
         }
     }
 }
@@ -701,6 +704,18 @@ impl UiStore {
         self.inner
             .lock()
             .is_ok_and(|g| g.state.show_progress && !g.state.silent_mode)
+    }
+
+    #[must_use]
+    pub fn newest_version_seen(&self) -> Option<String> {
+        self.inner.lock().ok()?.state.newest_version_seen.clone()
+    }
+
+    pub fn note_version(&self, version: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.state.newest_version_seen = Some(version.to_owned());
+        }
+        let _ = self.persist();
     }
 
     #[must_use]

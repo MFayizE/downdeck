@@ -83,8 +83,6 @@ pub struct AppState {
     pub filename_cache: Mutex<std::collections::HashMap<String, String>>,
     /// The download whose segments a window shows, by the label of the window.
     inspected: Mutex<BTreeMap<String, String>>,
-    /// Verified signed update artifact awaiting user-confirmed download/open (url, sha256, download_id).
-    pub verified_update: Mutex<Option<(String, String, Option<String>)>>,
     /// Rust-only opt-in clipboard URL monitor (strictly OFF by default).
     pub clipboard: ClipboardMonitor,
     /// Armed session-only power action set ONLY when the daemon emits
@@ -127,7 +125,6 @@ impl AppState {
             basket_recent: Mutex::new(Vec::new()),
             filename_cache: Mutex::new(std::collections::HashMap::new()),
             inspected: Mutex::default(),
-            verified_update: Mutex::new(None),
             clipboard: ClipboardMonitor::new(initial_clipboard),
             armed_power_countdown: Mutex::new(None),
             offered_folders: Mutex::default(),

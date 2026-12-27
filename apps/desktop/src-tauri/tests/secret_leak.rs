@@ -423,21 +423,6 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
             ))
             .unwrap(),
         ),
-        (
-            "update_check_view",
-            serde_json::to_string(&downdeck_desktop_lib::updater::UpdateCheckView {
-                current_version: "0.1.0".into(),
-                latest_version: Some("0.2.0".into()),
-                update_available: true,
-                released_at: Some("2026-12-20T00:00:00Z".into()),
-                notes: Some("Release notes".into()),
-                sha256: Some("ab".repeat(32)),
-                size_bytes: Some(5_000_000),
-                key_status: "unconfigured",
-                message: "A verified update is available.".into(),
-            })
-            .unwrap(),
-        ),
     ];
     // Pure read-only native host status check (temp home dir, never mock.dir) must leak no secrets.
     let nh_home = tempfile::TempDir::new().unwrap();

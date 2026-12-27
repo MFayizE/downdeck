@@ -11,6 +11,7 @@
   import HandoffDialog from "./lib/components/dialogs/HandoffDialog.svelte";
   import DetailsHost from "./lib/components/details/DetailsHost.svelte";
   import MoveDialog from "./lib/components/dialogs/MoveDialog.svelte";
+  import NewVersionActions from "./lib/components/NewVersionActions.svelte";
   import PowerCountdownModal from "./lib/components/dialogs/PowerCountdownModal.svelte";
   import QueueDialog from "./lib/components/dialogs/QueueDialog.svelte";
   import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
@@ -543,18 +544,9 @@
         {/if}
 
         {#if newVersion.shown}
-          {@const version = newVersion.shown}
           <section class="banner" aria-label="New version">
             <Icon name="refresh" size={16} />
-            <span>Downdeck {version} is available.</span>
-            <button
-              type="button"
-              class="btn small"
-              onclick={() =>
-                void notices.attempt(api.openReleasePage(version), "The page could not be opened.")}
-            >
-              What is new
-            </button>
+            <NewVersionActions {newVersion} />
             <button type="button" class="btn ghost small" onclick={() => newVersion.skip()}>
               Skip this version
             </button>

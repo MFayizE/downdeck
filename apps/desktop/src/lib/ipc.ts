@@ -62,7 +62,6 @@ import type {
   ThemePref,
   UiPreferencesPatch,
   UiPreferencesView,
-  UpdateCheckView,
   VerifyView,
 } from "./types";
 
@@ -173,9 +172,8 @@ export const api = {
     invoke<UiPreferencesView>("update_ui_preferences", { patch }),
   /** Links and files that another program has handed over since the last call. */
   takeOpened: () => invoke<OpenedView>("take_opened"),
-  checkForUpdates: () => invoke<UpdateCheckView>("check_for_updates"),
-  downloadUpdate: () => invoke<AddUrlResult>("download_update"),
-  openDownloadedUpdate: () => invoke<void>("open_downloaded_update"),
+  /** Returns what the user has to know. */
+  installUpdate: () => invoke<string>("install_update"),
   nativeHostStatus: (browsers?: string[]) =>
     invoke<NativeHostStatusRowView[]>("native_host_status", {
       args: browsers ? { browsers } : null,

@@ -1,14 +1,18 @@
 import { api } from "./ipc";
+import { Task } from "./task.svelte";
 
 const KEY = "downdeck_new_version_v1";
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Looks for a newer version of Downdeck once a day, through the daemon. Nothing is installed. */
+/** Looks for a newer version of Downdeck once a day, through the daemon. Only a click installs it. */
 export class NewVersion {
   on = $state(true);
   /** The newest version, when it is newer than this one. */
   found = $state<string | null>(null);
+  /** This installation can exchange itself for the new version. */
+  canUpdate = $state(false);
+  readonly update = new Task();
   #skipped = $state<string | null>(null);
   #lookedAt = 0;
   /** The version that did the last look. After an update, what it found is old. */
@@ -43,10 +47,7 @@ export class NewVersion {
 
   async lookIfDue(now = Date.now()): Promise<void> {
     if (!this.on) return;
-    if (this.found) {
-      const { desktopVersion } = await api.getAppInfo();
-      if (desktopVersion !== this.#by) this.found = null;
-    }
+    if (this.found && (await this.#installed()) !== this.#by) this.found = null;
     // A clock that was wrong must not stop it for ever.
     if (now >= this.#lookedAt && now - this.#lookedAt < DAY_MS) return;
     // Not again with every tick while there is no answer.
@@ -57,9 +58,16 @@ export class NewVersion {
   async look(now = Date.now()): Promise<void> {
     const { installed, latest, update_available } = await api.checkSidecarUpdate("downdeck");
     this.found = update_available ? latest : null;
+    if (this.found) await this.#installed();
     this.#by = installed ?? "";
     this.#lookedAt = now;
     this.#store();
+  }
+
+  async #installed(): Promise<string> {
+    const { desktopVersion, canUpdate } = await api.getAppInfo();
+    this.canUpdate = canUpdate;
+    return desktopVersion;
   }
 
   #store(): void {

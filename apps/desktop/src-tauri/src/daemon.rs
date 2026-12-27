@@ -432,6 +432,7 @@ fn remove_old_programs(folder: &Path) {
 
 /// Replaces a daemon that was busy when the application found it, as soon as that is possible.
 pub async fn follow_updates(supervisor: Arc<Supervisor>) {
+    crate::self_update::tidy(supervisor.data_root());
     if cfg!(windows)
         && let Ok(program) = std::env::current_exe()
         && let Some(folder) = program.parent()

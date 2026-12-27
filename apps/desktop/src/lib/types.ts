@@ -338,6 +338,7 @@ export interface AppInfoView {
   os: string;
   arch: string;
   portable: boolean;
+  canUpdate: boolean;
 }
 
 export interface CurlImportView {
@@ -674,18 +675,6 @@ export interface PortableStatus {
   platform: string;
   webviewCacheCaveat: boolean;
   caveat: string | null;
-}
-
-export interface UpdateCheckView {
-  currentVersion: string;
-  latestVersion: string | null;
-  updateAvailable: boolean;
-  releasedAt: string | null;
-  notes: string | null;
-  sha256: string | null;
-  sizeBytes: number | null;
-  keyStatus: string;
-  message: string;
 }
 
 export interface NativeHostStatusRowView {

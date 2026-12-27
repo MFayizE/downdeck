@@ -4,7 +4,8 @@
   import { anchor } from "../../settingsIndex";
   import type { NewVersion } from "../../newVersion.svelte";
   import { Task } from "../../task.svelte";
-  import type { AppInfoView, PortableStatus, UpdateCheckView } from "../../types";
+  import type { AppInfoView, PortableStatus } from "../../types";
+  import NewVersionActions from "../NewVersionActions.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
@@ -19,10 +20,8 @@
   } = $props();
 
   let info = $state.raw<AppInfoView | null>(null);
-  let update = $state.raw<UpdateCheckView | null>(null);
-  let downloaded = $state(false);
   const version = new Task();
-  const updating = new Task();
+  const looking = new Task();
   const log = new Task();
 
   void version.run("The versions could not be read.", async () => {
@@ -30,21 +29,9 @@
   });
 
   const check = () =>
-    updating.run("Could not check for updates.", async () => {
-      downloaded = false;
-      update = null;
+    looking.run("Could not check for updates.", async () => {
       await newVersion.look();
       if (!newVersion.found) return "This is the newest version.";
-      // Only a build with the key for it can load and check an update itself.
-      const signed = await api.checkForUpdates();
-      if (signed.updateAvailable) update = signed;
-    });
-
-  const download = () =>
-    updating.run("Could not download the update.", async () => {
-      await api.downloadUpdate();
-      downloaded = true;
-      return "The update is downloading. Its signature is checked before you can open it.";
     });
 </script>
 
@@ -88,46 +75,12 @@
     onChange={(on) => newVersion.setOn(on)}
   />
   <div class="inline">
-    <button type="button" class="btn" disabled={updating.busy} onclick={() => void check()}>
+    <button type="button" class="btn" disabled={looking.busy} onclick={() => void check()}>
       Check for updates
     </button>
-    {#if newVersion.found}
-      {@const version = newVersion.found}
-      <span role="status">Downdeck {version} is available.</span>
-      <button
-        type="button"
-        class="btn"
-        onclick={() =>
-          void updating.run("The page could not be opened.", () => api.openReleasePage(version))}
-      >
-        What is new
-      </button>
-    {/if}
-    {#if update}
-      <button
-        type="button"
-        class="btn primary"
-        disabled={updating.busy}
-        onclick={() => void download()}
-      >
-        Download update
-      </button>
-      {#if downloaded}
-        <button
-          type="button"
-          class="btn"
-          disabled={updating.busy}
-          onclick={() =>
-            void updating.run("Could not open the installer.", async () => {
-              await api.openDownloadedUpdate();
-            })}
-        >
-          Open installer
-        </button>
-      {/if}
-    {/if}
+    {#if newVersion.found}<NewVersionActions {newVersion} />{/if}
   </div>
-  <TaskMessage task={updating} />
+  <TaskMessage task={looking} />
 </section>
 
 <section class="panel" id={anchor("shortcuts")}>

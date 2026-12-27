@@ -179,6 +179,18 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Exchanges two files or folders of one volume in a single step, so that at no moment one is missing.
+pub fn exchange(a: &Path, b: &Path) -> Result<(), PlatformError> {
+    let c_a = path_to_cstring(a)?;
+    let c_b = path_to_cstring(b)?;
+    // SAFETY: both paths are valid and end with a zero.
+    let rc = unsafe { libc::renamex_np(c_a.as_ptr(), c_b.as_ptr(), libc::RENAME_SWAP) };
+    if rc != 0 {
+        return Err(PlatformError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 /// The path of the program that the process runs.
 pub fn program_of(process: u32) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
