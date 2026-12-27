@@ -36,6 +36,7 @@ const LAST_WORDS: Duration = Duration::from_millis(1_500);
 
 const RESTARTS: &str = "The new version is ready. Downdeck closes and starts again.";
 const NEWEST: &str = "This is the newest version.";
+const NO_FILE: &str = "The release has no update for this computer.";
 #[cfg(target_os = "macos")]
 const BY_HAND: &str = "macOS lets only you replace Downdeck. Quit it, then drag the new one onto \
                        Applications in the window that has opened.";
@@ -185,6 +186,7 @@ pub async fn install<R: Runtime>(
     let (list, file) = match found {
         Ok(found) => found,
         Err(UpdaterError::DowngradeOrEqual { .. }) => return Ok(NEWEST),
+        Err(UpdaterError::MissingPlatform(_)) => return Err(failed(NO_FILE)),
         Err(error) => {
             eprintln!("downdeck-desktop: update refused: {error}");
             return Err(failed(
@@ -316,7 +318,7 @@ async fn load(sup: &Supervisor, folder: &Path, wanted: Wanted) -> Result<PathBuf
             }
             DownloadState::Cancelled => break Err(failed("The update was cancelled.")),
             DownloadState::Failed if found.error_code == Some(ErrorCode::NotFound) => {
-                break Err(failed("The release has no update for this computer."));
+                break Err(failed(NO_FILE));
             }
             DownloadState::Failed => {
                 break Err(failed(

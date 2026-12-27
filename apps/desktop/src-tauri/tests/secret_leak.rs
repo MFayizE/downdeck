@@ -1394,6 +1394,7 @@ async fn app_info_holds_versions_and_no_location() {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "portable": true,
+            "canUpdate": false,
         })
     );
 }
