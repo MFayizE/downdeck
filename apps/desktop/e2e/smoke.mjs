@@ -352,6 +352,16 @@ for (const [theme, width] of [
         });
         assert.equal(wide, 0, `${name} scrolls sideways`);
         await shoot(name);
+        if (name !== "General") continue;
+        const take = section.getByRole("button", { name: "Open magnet links with Downdeck" });
+        await take.scrollIntoViewIfNeeded();
+        await section.getByText("qBittorrent opens them.").waitFor();
+        await section.getByText("No program opens them.").waitFor();
+        await shoot("links of others");
+        await take.click();
+        await section.getByText("Downdeck opens them.").waitFor();
+        await take.waitFor({ state: "detached" });
+        await shoot("links");
       }
       const search = dialog.getByRole("searchbox", { name: "Search settings" });
       await search.fill("synchronous");
@@ -587,6 +597,15 @@ for (const [theme, width, forcedColors] of [
       await page.getByLabel(/^Password/).fill("open-sesame");
       await fits("extract", '[role="dialog"]');
       await page.keyboard.press("Escape");
+      await choose("holiday-photos.zip", "Rename or move…");
+      const typed = await page.getByRole("textbox", { name: "Name" }).evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+      assert.equal(typed, "holiday-photos", "typing leaves the ending");
+      await page.keyboard.type("Rome");
+      await fits("rename", '[role="dialog"]');
+      await page.keyboard.press("Enter");
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const moved = await page.evaluate(() => window.__calls.findLast((c) => c.cmd === "move_download").args.args);
+      assert.deepEqual(moved, { id: "r6", filename: "Rome.zip" });
       await choose("ubuntu-26.04-desktop-amd64.iso", "Move to queue…");
       await fits("queue", '[role="dialog"]');
       await page.keyboard.press("Escape");

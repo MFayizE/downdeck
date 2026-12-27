@@ -86,6 +86,7 @@ export function mockTauri(options) {
       ];
   const count = (key) =>
     rows.reduce((all, r) => ({ ...all, [r[key]]: (all[r[key]] ?? 0) + 1 }), {});
+  const openers = { magnet: { opener: "other", name: "qBittorrent" }, torrent: { opener: "nobody" } };
   const prefs = {
     theme: options.theme ?? "light",
     density: "default",
@@ -178,6 +179,11 @@ export function mockTauri(options) {
     get_ui_preferences: () => prefs,
     update_ui_preferences: ({ patch }) => Object.assign(prefs, patch),
     take_opened: () => ({ links: [], torrents: [] }),
+    get_link_programs: () => openers,
+    open_links_here: ({ args }) => {
+      openers[args.kind] = { opener: "downdeck" };
+      return openers;
+    },
     get_stats: () => ({
       countsByState: count("state"),
       countsByCategory: count("category"),
