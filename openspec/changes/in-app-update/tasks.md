@@ -6,10 +6,10 @@
 - [x] 1.3 The highest version ever seen is kept. Verify: unit test with an older signed list.
 
 ## 2. Installing
-- [ ] 2.1 Kind of the installation and its key. Verify: unit tests, and each package asked in CI.
-- [ ] 2.2 Windows `.exe` and `.msi`. Verify: a real installation of a lower version updates itself on Windows, list and settings stay.
-- [ ] 2.3 macOS. Verify: a real image in CI, exchange, start, and a folder without the right to write.
-- [ ] 2.4 AppImage, `.deb`, `.rpm`. Verify: real packages in CI, also without `pkexec`.
+- [x] 2.1 Kind of the installation and its key. Verify: unit tests, and each package asked in CI.
+- [x] 2.2 Windows `.exe` and `.msi`. Verify: a real installation of a lower version updates itself on Windows, list and settings stay.
+- [x] 2.3 macOS. Verify: a real image in CI, exchange, start, and a folder without the right to write.
+- [x] 2.4 AppImage, `.deb`, `.rpm`. Verify: real packages in CI, also without `pkexec`.
 
 ## 3. The window
 - [x] 3.1 "Update now", progress, the restart, and every failure in words. Verify: vitest, pictures in light and dark.
