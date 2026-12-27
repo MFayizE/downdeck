@@ -31,11 +31,15 @@
         var ua = navigator.userAgent, touch = /Android|iPhone|iPad|CrOS/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1);
         var os = touch ? "" : /Win/.test(ua) ? "windows" : /Mac/.test(ua) ? "macos" : /Linux|X11/.test(ua) ? "linux" : "";
         if (os) html.dataset.os = os;
-        /* a button gets the name of the system before it is painted; src/download.ts adds the file for the chip, and the newest release */
+        /* a button gets the name of the system before it is painted. Size and version come from GitHub (src/download.ts): until
+           then a hidden text keeps the room for them, and on the next visit the last ones are there from the start */
         window.offer = function (button) {
-          var says = { windows: ["Windows", "Free, 8.9 MB, version 0.2.0"], macos: ["macOS", "Free, 11.5 MB, for Apple silicon"], linux: ["Linux", "Free, 91.8 MB, AppImage"] }[os];
-          if (says) { button.firstChild.data = "Download for " + says[0]; button.lastElementChild.textContent = says[1]; }
-          else { button.href = "#get"; button.textContent = "See all files"; }
+          var says = { windows: ["Windows", ", 0.0 MB, version 0.0.0"], macos: ["macOS", ", 00.0 MB, for Apple silicon"], linux: ["Linux", ", 00.0 MB, AppImage"] }[os], more = button.querySelector("span"), last;
+          if (!says) { button.href = "#get"; button.textContent = "See all files"; return; }
+          try { last = localStorage.getItem("downdeck-button"); } catch (e) {}
+          button.firstChild.data = "Download for " + says[0];
+          more.textContent = last || says[1];
+          if (!last) more.className = "wait";
         };
         /* a script that does not arrive leaves the plain page */
         addEventListener("error", function (e) { if (!is.contains("live") && (e.target === window || e.target.tagName === "SCRIPT")) is.remove("scene"); }, true);
@@ -48,8 +52,8 @@
         }, { passive: true });
       })(document.documentElement);
     </script>
-    <script type="module" crossorigin src="./assets/index-BbBa47R-.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CFpMV8x9.css">
+    <script type="module" crossorigin src="./assets/index-BF0W7dMR.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BPa5VKcC.css">
   </head>
   <body>
     <a class="skip" href="#get">Skip to the downloads</a>
@@ -74,7 +78,7 @@
             <h1 data-depth="18.8">It lands.</h1>
             <div class="foot">
               <p>Downdeck is a free, open-source download manager for Windows, macOS and Linux. It brings a file in over several connections at once, and goes on after a break.</p>
-              <a class="button" href="https://github.com/MFayizE/downdeck/releases/tag/v0.2.0">Download <small>Free, version 0.2.0</small></a>
+              <a class="button" href="https://github.com/MFayizE/downdeck/releases/latest">Download <small>Free<span></span></small></a>
               <script>offer(document.currentScript.previousElementSibling);</script>
             </div>
           </div>
@@ -141,7 +145,7 @@
           <p class="oath">No account. No telemetry. All code public, under MIT or Apache-2.0.</p>
           <div class="command">
             <p>Every file of a release carries a signed record of the build that made it. One command checks it:</p>
-            <div class="line"><code>gh attestation verify <span data-check>Downdeck_0.2.0_x64-setup.exe</span> --repo MFayizE/downdeck</code><button type="button" class="copy">Copy</button></div>
+            <div class="line"><code>gh attestation verify <span data-check>&lt;file&gt;</span> --repo MFayizE/downdeck</code><button type="button" class="copy">Copy</button></div>
           </div>
           <p>Your own downloads are checked as well, against SHA-256, SHA-512, BLAKE3, MD5 or a minisign signature.</p>
           <p>There is a terminal version too: <code>downdeck add</code> for one link, <code>downdeck tui</code> for the full list. <code>downdeck mcp</code> lets an AI assistant look, and it changes nothing unless you allow it.</p>
@@ -151,46 +155,46 @@
       <section id="get" class="get" data-scene="9">
         <div class="call">
           <h2 data-heavy>Let it land.</h2>
-          <a class="button" href="https://github.com/MFayizE/downdeck/releases/tag/v0.2.0">Download <small>Free, version 0.2.0</small></a>
+          <a class="button" href="https://github.com/MFayizE/downdeck/releases/latest">Download <small>Free<span></span></small></a>
           <script>offer(document.currentScript.previousElementSibling);</script>
         </div>
         <div class="files" data-scene="10">
           <div class="system" data-system="windows">
             <h3>Windows</h3>
             <ul>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_x64-setup.exe">Installer <span>8.9 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_arm64-setup.exe">Installer, ARM <span>8.0 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_x64_en-US.msi">MSI package <span>12.3 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/downdeck-portable-windows-x86_64.zip">Portable <span>14.0 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/downdeck-portable-windows-aarch64.zip">Portable, ARM <span>13.5 MB</span></a></li>
+              <li><a data-file="exe x64" href="https://github.com/MFayizE/downdeck/releases/latest">Installer <span></span></a></li>
+              <li><a data-file="exe arm" href="https://github.com/MFayizE/downdeck/releases/latest">Installer, ARM <span></span></a></li>
+              <li><a data-file="msi x64" href="https://github.com/MFayizE/downdeck/releases/latest">MSI package <span></span></a></li>
+              <li><a data-file="portable x64" href="https://github.com/MFayizE/downdeck/releases/latest/download/downdeck-portable-windows-x86_64.zip">Portable <span></span></a></li>
+              <li><a data-file="portable arm" href="https://github.com/MFayizE/downdeck/releases/latest/download/downdeck-portable-windows-aarch64.zip">Portable, ARM <span></span></a></li>
             </ul>
             <p>Windows warns about this version. Choose <em>More info</em>, then <em>Run anyway</em>.</p>
           </div>
           <div class="system" data-system="macos">
             <h3>macOS</h3>
             <ul>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_aarch64.dmg">Apple silicon <span>11.5 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_x64.dmg">Intel <span>12.9 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/downdeck-portable-macos-aarch64.tar.gz">Portable, Apple silicon <span>14.0 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/downdeck-portable-macos-x86_64.tar.gz">Portable, Intel <span>15.4 MB</span></a></li>
+              <li><a data-file="dmg arm" href="https://github.com/MFayizE/downdeck/releases/latest">Apple silicon <span></span></a></li>
+              <li><a data-file="dmg x64" href="https://github.com/MFayizE/downdeck/releases/latest">Intel <span></span></a></li>
+              <li><a data-file="portable arm" href="https://github.com/MFayizE/downdeck/releases/latest/download/downdeck-portable-macos-aarch64.tar.gz">Portable, Apple silicon <span></span></a></li>
+              <li><a data-file="portable x64" href="https://github.com/MFayizE/downdeck/releases/latest/download/downdeck-portable-macos-x86_64.tar.gz">Portable, Intel <span></span></a></li>
             </ul>
             <p>macOS blocks it at first. Open <em>System Settings</em>, <em>Privacy &amp; Security</em>, then <em>Open Anyway</em>.</p>
           </div>
           <div class="system" data-system="linux">
             <h3>Linux</h3>
             <ul>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_amd64.AppImage">AppImage <span>91.8 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_amd64.deb">Debian, Ubuntu <span>14.5 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck-0.2.0-1.x86_64.rpm">Fedora, openSUSE <span>14.5 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/downdeck-portable-linux-x86_64.tar.gz">Portable <span>17.0 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_aarch64.AppImage">AppImage, ARM <span>89.4 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck_0.2.0_arm64.deb">Debian, Ubuntu, ARM <span>13.9 MB</span></a></li>
-              <li><a href="https://github.com/MFayizE/downdeck/releases/download/v0.2.0/Downdeck-0.2.0-1.aarch64.rpm">Fedora, openSUSE, ARM <span>13.9 MB</span></a></li>
+              <li><a data-file="appimage x64" href="https://github.com/MFayizE/downdeck/releases/latest">AppImage <span></span></a></li>
+              <li><a data-file="deb x64" href="https://github.com/MFayizE/downdeck/releases/latest">Debian, Ubuntu <span></span></a></li>
+              <li><a data-file="rpm x64" href="https://github.com/MFayizE/downdeck/releases/latest">Fedora, openSUSE <span></span></a></li>
+              <li><a data-file="portable x64" href="https://github.com/MFayizE/downdeck/releases/latest/download/downdeck-portable-linux-x86_64.tar.gz">Portable <span></span></a></li>
+              <li><a data-file="appimage arm" href="https://github.com/MFayizE/downdeck/releases/latest">AppImage, ARM <span></span></a></li>
+              <li><a data-file="deb arm" href="https://github.com/MFayizE/downdeck/releases/latest">Debian, Ubuntu, ARM <span></span></a></li>
+              <li><a data-file="rpm arm" href="https://github.com/MFayizE/downdeck/releases/latest">Fedora, openSUSE, ARM <span></span></a></li>
             </ul>
-            <p>For servers there is a container: <code>ghcr.io/mfayize/downdeck:<span data-version>0.2.0</span></code></p>
+            <p>For servers there is a container: <code>ghcr.io/mfayize/downdeck:<span data-tag>&lt;version&gt;</span></code></p>
           </div>
         </div>
-        <p class="early">Version <span data-version>0.2.0</span> has no paid signature, which is why Windows and macOS ask first, and it has been tested by hand only on Windows. If something breaks, <a href="https://github.com/MFayizE/downdeck/issues">say so</a>.</p>
+        <p class="early">Downdeck has no paid signature, which is why Windows and macOS ask first. If something breaks, <a href="https://github.com/MFayizE/downdeck/issues">say so</a>.</p>
       </section>
     </main>
 
@@ -198,7 +202,7 @@
       <p>Downdeck, the modern, open-source download manager.</p>
       <ul>
         <li><a href="https://github.com/MFayizE/downdeck">Source code</a></li>
-        <li><a data-notes href="https://github.com/MFayizE/downdeck/releases/tag/v0.2.0">Release notes</a></li>
+        <li><a data-notes href="https://github.com/MFayizE/downdeck/releases/latest">Release notes</a></li>
         <li><a href="https://github.com/MFayizE/downdeck/issues">Report a problem</a></li>
       </ul>
     </footer>
