@@ -11,7 +11,7 @@ An installed Downdeck SHALL open magnet links and `.torrent` files that the syst
 
 #### Scenario: A link arrives
 - **WHEN** the system hands a magnet link to a running or a closed Downdeck
-- **THEN** Downdeck MUST ask where to save it, as for a link from the browser
+- **THEN** Downdeck MUST show it in the window "Add download" and MUST NOT start it without a click there
 
 #### Scenario: Something else arrives
 - **WHEN** the argument is no magnet link, no web address and no regular `.torrent` file

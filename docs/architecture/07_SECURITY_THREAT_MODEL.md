@@ -197,6 +197,8 @@ Locked at Gate 2, implemented in `M7.1`–`M7.5`. `M7.6` checked every row again
 **Accepted limits:**
 - `yt-dlp` runs with the user's rights. It reaches the network only through `GuardProxy` (`crates/dm-net/src/guard.rs`), which checks every address and every redirect, unless private addresses are allowed. An FFmpeg that `yt-dlp` starts for a protocol other than HTTP, such as RTSP, does not use the proxy. Its routes stay `admin`.
 - UnRAR on Windows reads a password with letters outside ASCII only from its command line, where other programs of the user can see it while it runs. All other passwords go through its input.
+- The cookies of a site that the user chose for a video are the login of the user at that site. `yt-dlp` and its script runtime can read them while they run, and other programs of the user can read `cookies.txt` in the private folder of the run.
+- "Update now" trusts whoever has the release key of the maintainer. The hash of the file is checked right before its use, but a local attacker with the user's rights could exchange it in the moment after that, as every other program of the user.
 - A page can lay an element of its own over the video button. Events that the page makes, and a button that the page has hidden, start nothing.
 - Downdeck puts no download, moved file or torrent directly into the watch folder. Other programs, such as a browser, can still save there.
 - Without a managed or approved FFmpeg, `yt-dlp` works without FFmpeg, also when one is in the `PATH`: it then saves the best format that needs no merging. Installing or approving FFmpeg in the settings changes this.

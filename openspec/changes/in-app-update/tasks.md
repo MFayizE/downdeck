@@ -1,7 +1,7 @@
 # Tasks: In-App Update
 
 ## 1. The signed list
-- [ ] 1.1 `release.yml` names a file for each kind of installation. Verify: the script on the files of 0.3.0 gives nine entries with the right hashes.
+- [ ] 1.1 `release.yml` names a file for each kind of installation. Verify: the script on the files of 0.3.0 gives eleven entries with the right hashes.
 - [ ] 1.2 The release stops when a key is set and the signature cannot be checked with the public key of the build. Verify: a run on a throwaway branch with a throwaway key.
 - [ ] 1.3 The highest version ever seen is kept. Verify: unit test with an older signed list.
 

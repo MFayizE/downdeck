@@ -2,7 +2,7 @@
 
 ## Trust
 
-`latest.json` is signed with minisign (Ed25519). The public key is compiled in. The order is fixed: signature over the raw bytes, then JSON, then the version (higher than the running one and not lower than the highest one ever seen), then the address (`https`, the releases of this project), then SHA-256 of the loaded file. The file is hashed once more right before it is used, in a folder that only the user can write to. The window can only say "check" and "install"; it never names a file, an address or a version.
+`latest.json` is signed with minisign (Ed25519). The public key is compiled in. The order is fixed: signature over the raw bytes, then JSON, then the version (higher than the running one and not lower than the highest one ever seen), then the address (`https`, the releases of this project), then SHA-256 of the loaded file. The file is hashed once more right before it is used, in a folder that only the user can write to. The window can only say "install"; it never names a file, an address or a version.
 
 ## Which file
 
@@ -14,7 +14,7 @@ The kind of installation decides, not only the system. The bundler writes it int
 | Windows `.msi` | `windows-<arch>-msi` | `msiexec /i … /passive`, Windows asks for the administrator |
 | macOS | `macos-<arch>` | mount the image, copy the app beside the old one, check its seal, exchange both in one step, start |
 | AppImage | `linux-<arch>-appimage` | write beside the old file, make it executable, rename over it, start |
-| `.deb` | `linux-<arch>` | `pkexec dpkg -i` |
+| `.deb` | `linux-<arch>` | `pkexec apt-get install -y`, or `dpkg -i` where there is no `apt-get` |
 | `.rpm` | `linux-<arch>-rpm` | `pkexec rpm -U` |
 | Portable, unknown | none | page of the release |
 

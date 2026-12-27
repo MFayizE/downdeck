@@ -252,9 +252,11 @@ Portable mode activates if **any** of these hold (priority order): `--portable <
 
 | Folder | Contents | Removed by the uninstaller |
 | :--- | :--- | :--- |
-| `Downdeck\` | Programs and licences, written by the `.exe` installer (the `.msi` uses `Program Files`) | yes; `downdeck-daemon.exe` stays if the daemon still runs |
-| `io.github.mfayize.downdeck\` | WebView2 profile and cache, cached update files | only if the user ticks "Delete the application data" |
-| `downdeck-data\` | Database, receipt keys, token, logs, `ui-state.json`, registered copy of the native host | never |
+| `Downdeck\` | Programs and licences, written by the `.exe` installer (the `.msi` uses `Program Files`) | yes |
+| `io.github.mfayize.downdeck\` | WebView2 profile and cache | only if the user ticks "Delete the application data" |
+| `downdeck-data\` | Database, receipt keys, token, logs, `ui-state.json`, files of an update, registered copy of the native host | the copy of the native host always; the rest only with that tick, which the `.msi` does not have. Files that Downdeck did not make stay |
+
+**Outside of these folders** the uninstaller removes the entries of Downdeck in the browsers, for magnet links and `.torrent` files, and for the start with the computer, and with the tick also its secrets in the Windows Credential Manager. An update removes none of them. A downloaded file is never deleted.
 
 ### 5.2 Permanent History & *Relocated / Missing* Detection
 Unlike download managers (such as FDM) that silently delete history rows when users move downloaded files externally:
