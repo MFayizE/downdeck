@@ -873,6 +873,7 @@
     border-bottom: var(--hairline) solid var(--line-hairline);
     font-size: var(--fs-sm);
   }
+  .banner > :global([role="status"]),
   .banner span {
     flex: 1;
   }

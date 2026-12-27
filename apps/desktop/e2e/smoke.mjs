@@ -620,6 +620,55 @@ for (const [theme, width, forcedColors] of [
   );
 }
 
+for (const [look, width, forcedColors, byHand] of [
+  ["light", 1200],
+  ["dark", 1200],
+  ["light", 720],
+  ["dark", 1200, "active"],
+  ["light", 1200, undefined, true],
+]) {
+  const name = `new version, ${look} ${width}${forcedColors ? " forced" : ""}${byHand ? " by hand" : ""}`;
+  jobs.push(() =>
+    check(name, { theme: look, width, forcedColors, newVersion: "0.4.1", byHand }, async (page, shoot) => {
+      const banner = page.getByRole("region", { name: "New version" });
+      await banner.getByText("Downdeck 0.4.1 is available.").waitFor();
+      const fits = async (part) => {
+        assert.deepEqual(await clipped(page), [], part);
+        assert.deepEqual(await illegible(page, 'section[aria-label="New version"]'), [], part);
+        await shoot(part);
+      };
+      await fits("offer");
+      const right = (scope) => page.evaluate((s) => document.querySelector(s).getBoundingClientRect().right, scope);
+      const [steps, offer] = [await right('[aria-label="First steps"] button:last-child'), await right('[aria-label="New version"] button:last-child')];
+      assert.equal(offer, steps, "the buttons of both bars end at the same edge");
+      const update = banner.getByRole("button", { name: "Update now" });
+      if (byHand) return assert.equal(await update.count(), 0, "a portable copy is changed by hand");
+      await update.click();
+      await banner.getByText("Loading Downdeck 0.4.1. After that, Downdeck starts again.").waitFor();
+      assert(await update.isDisabled(), "one update at a time");
+      await fits("loading");
+      const problem = "The list of the new version could not be trusted. Nothing was changed.";
+      await page.evaluate((text) => window.__update.fail(text), problem);
+      await banner.getByText(problem).waitFor();
+      await fits("refused");
+      await update.click();
+      const last = "The new version is ready. Downdeck closes and starts again.";
+      await page.evaluate((text) => window.__update.done(text), last);
+      await banner.getByText(last).waitFor();
+      await fits("ready");
+      // The same offer in the settings.
+      await button(page, "Settings").click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("button", { name: "About" }).click();
+      await settings.getByRole("button", { name: "Update now" }).waitFor();
+      assert.deepEqual(await clipped(page, '[role="dialog"]'), [], "settings");
+      await shoot("settings");
+      const calls = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "install_update"));
+      assert.deepEqual(calls.map((c) => Object.keys(c.args)), [[], []], "the page names no version, file or address");
+    }),
+  );
+}
+
 // A few at a time: every page has its own state.
 const LANES = 4;
 const queue = jobs.values();
