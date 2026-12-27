@@ -327,7 +327,12 @@ struct Owned(CfRef);
 
 impl Owned {
     fn new(object: CfRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Not `then_some`: it would make the object first, and drop it with its null.
+        if object.is_null() {
+            None
+        } else {
+            Some(Self(object))
+        }
     }
 
     fn text(text: &str) -> Option<Self> {
@@ -423,5 +428,42 @@ pub fn set_default_opener(scheme: &str, content_type: &str, id: &str) -> Result<
         Err(PlatformError::Unsupported(format!(
             "macOS did not take the change ({status})"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only asks. A test must not change what opens the links of this computer.
+    #[test]
+    fn the_system_tells_what_opens_links_and_files() {
+        let (id, app) = default_opener("https", "").unwrap();
+        assert!(id.contains('.'), "{id}");
+        assert!(app.unwrap().is_absolute());
+        let (id, app) = default_opener("", "public.plain-text").unwrap();
+        assert!(id.contains('.'), "{id}");
+        assert!(app.unwrap().is_absolute());
+    }
+
+    #[test]
+    fn what_no_app_opens_is_no_error() {
+        assert_eq!(default_opener("downdeck-nobody", ""), None);
+        assert_eq!(default_opener("", "org.downdeck.nobody"), None);
+    }
+
+    #[test]
+    fn two_folders_change_places() {
+        let dir = std::env::temp_dir().join(format!("downdeck-exchange-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for (folder, text) in [(&a, "one"), (&b, "two")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("file"), text).unwrap();
+        }
+        exchange(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(a.join("file")).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(b.join("file")).unwrap(), "one");
+        assert!(exchange(&a, &dir.join("gone")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
