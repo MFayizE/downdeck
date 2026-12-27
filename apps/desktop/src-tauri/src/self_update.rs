@@ -124,7 +124,12 @@ static RUNS: AtomicBool = AtomicBool::new(false);
 
 impl Turn {
     fn take() -> Option<Self> {
-        (!RUNS.swap(true, Ordering::SeqCst)).then_some(Self)
+        // Not `then_some`: it would make a second turn first, and its end would end the running one.
+        if RUNS.swap(true, Ordering::SeqCst) {
+            None
+        } else {
+            Some(Self)
+        }
     }
 }
 
@@ -593,7 +598,9 @@ mod tests {
     #[test]
     fn only_one_update_runs() {
         let first = Turn::take();
-        assert!(first.is_some() && Turn::take().is_none());
+        assert!(first.is_some());
+        // A refused one must not end the turn of the first.
+        assert!(Turn::take().is_none() && Turn::take().is_none());
         drop(first);
         assert!(Turn::take().is_some());
     }
