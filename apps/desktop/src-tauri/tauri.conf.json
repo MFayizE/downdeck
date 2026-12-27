@@ -59,7 +59,9 @@
       },
       "wix": {
         "bannerPath": "windows/msi-banner.bmp",
-        "dialogImagePath": "windows/msi-dialog.bmp"
+        "dialogImagePath": "windows/msi-dialog.bmp",
+        "fragmentPaths": ["windows/clean-up.wxs"],
+        "componentGroupRefs": ["DeckCleanUp"]
       }
     },
     "macOS": {

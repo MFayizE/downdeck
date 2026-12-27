@@ -20,6 +20,8 @@ pub mod startup;
 pub mod trash;
 
 #[cfg(windows)]
+pub mod uninstall;
+#[cfg(windows)]
 pub mod windows;
 
 #[cfg(unix)]
@@ -47,9 +49,9 @@ pub use net::{
     resolve_interface_indices, windows_ipv4_unicast_if_value, windows_ipv6_unicast_if_value,
 };
 pub use paths::{
-    AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, WINDOWS_DATA_DIR_NAME,
-    resolve_app_dirs, resolve_app_dirs_with_env, unix_socket_path, user_downloads_dir,
-    windows_pipe_name,
+    AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, VAULT_SERVICE_NAME,
+    WINDOWS_DATA_DIR_NAME, resolve_app_dirs, resolve_app_dirs_with_env, sha256_of_file,
+    unix_socket_path, user_downloads_dir, windows_pipe_name,
 };
 pub use process::{
     ProcessTreeGuard, SystemPowerAction, configure_command_process_group, parent_programs,

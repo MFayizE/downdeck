@@ -12,6 +12,8 @@
 pub mod arrival;
 pub mod bench_ui;
 pub mod bridge;
+#[cfg(windows)]
+mod clean_up;
 pub mod clipboard;
 pub mod commands;
 pub mod daemon;
@@ -106,6 +108,11 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
 
     // Same resolver as `downdeck` / `downdeck-daemon` (dm-platform): shell and daemon never disagree.
     let dirs = portable::resolve_dirs(args.clone(), exe.as_deref(), env_portable.as_deref())?;
+    #[cfg(windows)]
+    if let Some(what) = clean_up::wanted(&all) {
+        clean_up::run(&dirs, what);
+        return Ok(());
+    }
     let bench_cfg = bench_ui::parse_args(&args);
     let background = args.iter().any(|arg| arg == window::BACKGROUND_FLAG);
     let opened = Arc::new(OpenedList::default());

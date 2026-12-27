@@ -14,6 +14,9 @@ pub const PORTABLE_MARKER_FILE: &str = ".portable";
 /// ignores the case of names, so programs and data would share one folder.
 pub const WINDOWS_DATA_DIR_NAME: &str = "downdeck-data";
 
+/// The name under which the credential store of the system keeps the secrets of Downdeck.
+pub const VAULT_SERVICE_NAME: &str = "io.github.mfayize.downdeck.vault";
+
 /// Maximum safe Unix domain socket path byte length before falling back to
 /// `/tmp/dd-<uid>-<hash>/daemon.sock` (macOS `sun_path` limit is 104 bytes).
 pub const MAX_SAFE_UNIX_SOCKET_PATH_BYTES: usize = 96;
@@ -257,6 +260,27 @@ pub fn sha256_hex_12(bytes: &[u8]) -> String {
     out
 }
 
+/// The SHA-256 of a whole file in lowercase hexadecimal.
+pub fn sha256_of_file(path: &Path) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut part = vec![0; 64 * 1024];
+    loop {
+        let len = file.read(&mut part)?;
+        if len == 0 {
+            break;
+        }
+        hasher.update(part.get(..len).unwrap_or_default());
+    }
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
 /// Computes a safe Unix Domain Socket path obeying the `sun_path` length limit
 /// (`<= 96` bytes; falls back deterministically to `/tmp/dd-<uid>-<hash>/daemon.sock`).
 pub fn unix_socket_path(run_dir: &Path, uid: u32) -> PathBuf {
@@ -411,6 +435,16 @@ mod tests {
             "downdeck"
         };
         assert_eq!(resolved.root_dir.file_name(), Some(OsStr::new(expected)));
+    }
+
+    #[test]
+    fn a_long_file_is_hashed_to_its_end() {
+        let file = tempfile::NamedTempFile::new().expect("file");
+        std::fs::write(&file, vec![b'a'; 1_000_000]).expect("write");
+        assert_eq!(
+            sha256_of_file(file.path()).expect("hash"),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
     }
 
     /// `a` is `b` or lies inside it, for a file system that ignores case.

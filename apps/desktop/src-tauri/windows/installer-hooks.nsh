@@ -127,6 +127,7 @@ SetFont "Segoe UI" 9
   Var DeckTitleFont
   Var HelperSites
   Var HelperFfmpeg
+  Var DeckStart
 
   ; The variables of the last page, which comes after this macro.
   !insertmacro MUI_FINISHPAGE_INTERFACE
@@ -188,6 +189,8 @@ SetFont "Segoe UI" 9
     WriteRegStr HKCU "${MANUPRODUCTKEY}\Helpers" "" $1
   FunctionEnd
 !macroend
+
+!define DECK_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 ; --- Programs that run --------------------------------------------------------------------------
 ; The daemon goes on when the window is closed, and a browser keeps the connector open. Windows does
@@ -252,4 +255,27 @@ SetFont "Segoe UI" 9
   Delete "$INSTDIR\*.old"
   ; Still there only when Downdeck never started.
   DeleteRegKey HKCU "${MANUPRODUCTKEY}\Helpers"
+
+  ; The entries in the browsers and for links, and with the tick also the data (src/clean_up.rs).
+  ; The installer of another version can call this uninstaller, and then it runs in the folder of
+  ; Downdeck instead of from a copy. Downdeck comes back at once, so its entries stay.
+  StrCpy $DeckStart ""
+  ${If} $UpdateMode <> 1
+    ${If} $DeleteAppDataCheckboxState = 1
+      nsExec::Exec /TIMEOUT=60000 '"$INSTDIR\${MAINBINARYNAME}.exe" --clean-up=all'
+      Pop $0
+    ${ElseIf} $EXEDIR != $INSTDIR
+      nsExec::Exec /TIMEOUT=60000 '"$INSTDIR\${MAINBINARYNAME}.exe" --clean-up'
+      Pop $0
+    ${Else}
+      ReadRegStr $DeckStart HKCU "${DECK_RUN_KEY}" "${PRODUCTNAME}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; Tauri has deleted "Start with the computer".
+  ${If} $DeckStart != ""
+    WriteRegStr HKCU "${DECK_RUN_KEY}" "${PRODUCTNAME}" $DeckStart
+  ${EndIf}
 !macroend

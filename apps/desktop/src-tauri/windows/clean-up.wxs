@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The MSI does the same as the hooks of the other installer: before it deletes Downdeck, it lets it
+     remove its entries in the browsers and for links (src/clean_up.rs). An update keeps them. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- The installer names this group, and with it the rest of the fragment comes along. -->
+    <ComponentGroup Id="DeckCleanUp" />
+    <!-- The installer runs with the rights of an administrator, the entries belong to the user. -->
+    <CustomAction Id="DeckRemoveEntries" FileKey="Path" ExeCommand="--clean-up" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="DeckRemoveEntries" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

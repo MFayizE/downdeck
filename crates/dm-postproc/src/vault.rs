@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use dm_protocol::Redacted;
 
 /// Service namespace used inside OS credential stores.
-pub const VAULT_SERVICE_NAME: &str = "io.github.mfayize.downdeck.vault";
+pub use dm_platform::VAULT_SERVICE_NAME;
 
 /// Typed vault secret identifiers (never logged as plaintext values).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -467,5 +467,31 @@ mod default_vault_tests {
         assert_eq!(found.expose_secret(), "SENTINEL-KEY");
         assert!(second.delete(&kind).expect("delete"));
         assert!(first.get(&kind).expect("get").is_none());
+    }
+
+    /// Deletes real entries, so it runs only where CI asks for it.
+    #[cfg(windows)]
+    #[test]
+    fn the_uninstaller_finds_all_secrets_in_the_system_store() {
+        use super::{SecretKind, VAULT_SERVICE_NAME};
+        use dm_protocol::Redacted;
+        if std::env::var_os("DOWNDECK_TEST_OS_KEYRING").is_none() {
+            eprintln!("SKIPPED: set DOWNDECK_TEST_OS_KEYRING=1 to use the real credential store");
+            return;
+        }
+        let vault = build_default_vault(false);
+        let kinds = [
+            SecretKind::ProxyPassword,
+            SecretKind::SiteLogin("https://example.com:8443".to_owned()),
+        ];
+        for kind in &kinds {
+            let secret = Redacted::new("SENTINEL".to_owned());
+            vault.set(kind, &secret).expect("set");
+        }
+        let forgotten = dm_platform::uninstall::forget_credentials(VAULT_SERVICE_NAME);
+        assert!(forgotten.expect("deleted") >= kinds.len());
+        for kind in &kinds {
+            assert!(vault.get(kind).expect("get").is_none());
+        }
     }
 }
