@@ -37,6 +37,8 @@ The [website](https://mfayize.github.io/downdeck/#download) picks the right file
 | **Without installing** | `downdeck-portable-…`. It keeps its data in its own folder and has the `downdeck` command in it |
 | **Home server** | the container image, see [Run it on a home server](#run-it-on-a-home-server) |
 
+**From 0.4.0 on, Downdeck updates itself.** *Update now* loads the new version, checks its signature, and starts it. Versions before that, the one without installing and the image for the home server are exchanged by hand.
+
 **Downdeck has no paid signature yet.** Your system says so at the first start:
 
 - **Windows:** choose *More info*, then *Run anyway*.
