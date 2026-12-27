@@ -514,8 +514,11 @@ impl<R: Runtime> TauriBridgeSink<R> {
             .app
             .try_state::<AppState>()
             .and_then(|state| state.lookup_filename(id));
+        // While Downdeck updates itself, one of the downloads is its own, which is no news.
+        let updating = crate::self_update::runs();
         let client = match (&cached, &label) {
             (None, None) => self.supervisor.client(),
+            _ if updating => self.supervisor.client(),
             _ => None,
         };
         let Some(client) = client else {
@@ -525,11 +528,11 @@ impl<R: Runtime> TauriBridgeSink<R> {
         };
         let (app, id) = (self.app.clone(), id.to_owned());
         tauri::async_runtime::spawn(async move {
-            let fetched = client
-                .get_download(&id)
-                .await
-                .ok()
-                .map(|detail| detail.summary.filename);
+            let found = client.get_download(&id).await.ok();
+            if updating && found.as_ref().is_none_or(crate::self_update::is_own) {
+                return;
+            }
+            let fetched = found.map(|detail| detail.summary.filename);
             if let (Some(name), Some(state)) = (&fetched, app.try_state::<AppState>()) {
                 state.remember_filename(&id, name);
             }
@@ -632,7 +635,9 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
             }
             match event {
                 DiscreteEventView::Completed { id, .. } => {
+                    let finished = id.clone();
                     self.notify_about(id, basket_label, |filename| NotifyKind::Completed {
+                        id: finished,
                         filename,
                     });
                 }

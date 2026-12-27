@@ -332,6 +332,14 @@ async fn another_folder_is_used_before_the_details_are_known() {
     bed.client.relink(&id, &request).await.expect("move");
     assert!(back.is_file());
     assert!(!other.join("data").exists());
+    // Only another name, in the folder where it is.
+    let request = RelinkRequest {
+        new_path: bed.files().join("film.bin").to_string_lossy().into_owned(),
+        ..to_folder(&other)
+    };
+    bed.client.relink(&id, &request).await.expect("rename");
+    assert!(bed.files().join("film.bin").is_file() && !back.exists());
+    assert_eq!(bed.detail(&id).await.summary.filename, "film.bin");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -747,6 +747,8 @@ async fn stream_routes_start_no_program() {
             source_title: None,
             tags: Vec::new(),
             start_paused: false,
+            cookies: Vec::new(),
+            needs_login: false,
         })
         .await
         .expect("media job");

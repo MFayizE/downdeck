@@ -10,7 +10,7 @@ let desktopVersion = "0.1.0";
 beforeEach(() => {
   localStorage.clear();
   desktopVersion = "0.1.0";
-  vi.spyOn(api, "getAppInfo").mockImplementation(async () => ({ desktopVersion }) as never);
+  vi.spyOn(api, "getAppInfo").mockImplementation(async () => ({ desktopVersion, canUpdate: true }) as never);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -21,11 +21,13 @@ it("looks once a day, also after a restart, and keeps what it found", async () =
   await first.lookIfDue(NOW + HOUR);
   expect(look.mock.calls).toEqual([["downdeck"]]);
   expect(first.shown).toBe("0.2.0");
+  expect(first.canUpdate).toBe(true);
 
   const second = new NewVersion();
   await second.lookIfDue(NOW + 23 * HOUR);
   expect(look).toHaveBeenCalledTimes(1);
   expect(second.shown).toBe("0.2.0");
+  expect(second.canUpdate).toBe(true);
   await second.lookIfDue(NOW + 24 * HOUR);
   expect(look).toHaveBeenCalledTimes(2);
 

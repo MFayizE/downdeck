@@ -11,6 +11,7 @@
   import ChoiceRow from "./ChoiceRow.svelte";
   import DaemonForm, { type SaveSettings } from "./DaemonForm.svelte";
   import FolderField from "./FolderField.svelte";
+  import LinkPrograms from "./LinkPrograms.svelte";
   import StartWithComputer from "./StartWithComputer.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import TaskMessage from "./TaskMessage.svelte";
@@ -106,6 +107,7 @@
 <section class="panel">
   <h3>Behaviour</h3>
   <StartWithComputer id={anchor("start-with-computer")} />
+  <LinkPrograms />
   <SwitchRow
     id={anchor("clipboard")}
     label="Watch the clipboard"

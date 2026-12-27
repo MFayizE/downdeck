@@ -116,6 +116,8 @@
       return "The links are in a new tab.";
     }, "The links of this page cannot be read.");
 
+  /** Opened by the button on a video, only to ask for the login. The page is behind this window. */
+  const onlyLogin = location.hash.startsWith("#login=");
   const trust = (site: string) =>
     act(async () => {
       const granted = await browser.permissions
@@ -123,19 +125,21 @@
         .catch(() => false);
       if (!granted) return "Without the permission, Downdeck cannot use your login.";
       await ask({ type: "trust_host", host: site, includeSubdomains: false });
+      if (onlyLogin) window.close();
       return `Downdeck uses your login for ${site}.`;
     });
 
   const dismissTrust = () =>
     act(async () => {
       await ask({ type: "dismiss_trust_prompt" });
+      if (onlyLogin) window.close();
       return "";
     });
 
   /** Whether this page was opened for the picker, and for which tab if not the active one. */
   async function pickerRequest(): Promise<{ open: boolean; tabId?: number }> {
-    const fromHash = /^#picker=(\d+)$/.exec(location.hash);
-    if (fromHash) return { open: true, tabId: Number(fromHash[1]) };
+    const fromHash = /^#(picker|login)=(\d+)$/.exec(location.hash);
+    if (fromHash) return { open: fromHash[1] === "picker", tabId: Number(fromHash[2]) };
     try {
       const res = await browser.storage.session.get(OPEN_PICKER_KEY);
       const at = res[OPEN_PICKER_KEY];
@@ -236,7 +240,8 @@
     {#if snap?.pendingTrustHost}
       {@const site = snap.pendingTrustHost}
       <section class="message">
-        <span><strong>{site}</strong> asks for your login. Downdeck can use the one of this browser.</span>
+        <span><strong>{site}</strong> asks for your login. Downdeck can use the one of this browser.
+          {#if onlyLogin}After that, click on the button of the video again.{/if}</span>
         <div class="buttons">
           <button type="button" class="btn small primary" disabled={busy} onclick={() => void trust(site)}>
             <span class="ellipsis">Trust {site}</span>

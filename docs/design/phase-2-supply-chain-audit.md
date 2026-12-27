@@ -155,6 +155,8 @@ advisories ok, bans ok, licenses ok, sources ok
 | :--- | :--- | :--- |
 | `RUSTSEC-2026-0370` (`zvariant`), `RUSTSEC-2026-0371` (`zbus_names`), `RUSTSEC-2026-0372` (`zvariant_derive`) | `unmaintained` notices (no vulnerability), Linux-only D-Bus stack reached through first-party Tauri plugins we cannot patch; absent from Windows/macOS builds; no alternative plugin versions exist (`notification 2.8.1`, `opener 2.7.3`, `single-instance 2.5.5` are the latest published). | **2027-03-19** (90 days), or earlier when any of the three plugins publishes a release. Escalate if a *vulnerability* advisory appears for any `zbus`/`zvariant` crate. |
 
+**Update 2026-12-27 (version 0.4.0), F4 is closed.** The case for escalation came: `RUSTSEC-2026-0724`, a vulnerability in all versions of `zbus` before 6.9.0 (published 2026-12-26, local, denial of service). There is no corrected `zbus` 5, and Tauri has not published plugins with `zbus` 6. The three plugins are therefore in `apps/desktop/src-tauri/vendor` with the same versions and `zbus` 6.9.0, and the root lockfile has `zbus` 6.9.0 too. No crate is new, and `zvariant`, `zvariant_derive`, `zbus_names` and 17 others are gone. The three exceptions of `cargo audit` are deleted. The review by the Architect is open.
+
 ## 4. Cargo — banned crates and boundaries (verbatim)
 
 Local (`cargo tree --locked --target <t> -e normal,build -i <crate>`; `0` = `cargo tree` found no such package):

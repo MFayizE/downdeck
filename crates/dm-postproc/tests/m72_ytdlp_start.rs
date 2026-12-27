@@ -101,7 +101,10 @@ async fn run(
         seen
     };
     let (result, seen) = tokio::time::timeout(Duration::from_secs(30), async {
-        tokio::join!(run_ytdlp(manager, options, cancel, sender), reader)
+        tokio::join!(
+            run_ytdlp(manager, options, Vec::new(), cancel, sender),
+            reader
+        )
     })
     .await
     .expect("the run ends");

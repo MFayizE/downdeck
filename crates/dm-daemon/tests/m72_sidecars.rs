@@ -195,6 +195,8 @@ async fn save_video(client: &IpcClient, url: &str, name: &str, folder: &Path) ->
             source_title: None,
             tags: Vec::new(),
             start_paused: false,
+            cookies: Vec::new(),
+            needs_login: false,
         })
         .await
         .expect("enqueue");

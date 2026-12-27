@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use dm_protocol::v1::SiteCookie;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::{self, FrameError};
@@ -92,6 +93,7 @@ pub struct MediaItem {
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
     pub embed: Embed,
+    pub cookies: Vec<SiteCookie>,
 }
 
 /// What `yt-dlp` puts into the file of a video, where the site has it.
@@ -207,6 +209,9 @@ pub enum Request {
         v: u32,
         rid: u32,
         url: String,
+        /// Only for a site that the user has chosen for it in the extension.
+        #[serde(default)]
+        cookies: Vec<SiteCookie>,
     },
     EnqueueMedia {
         v: u32,
@@ -224,6 +229,8 @@ pub enum Request {
         embed_chapters: bool,
         #[serde(default)]
         embed_thumbnail: bool,
+        #[serde(default)]
+        cookies: Vec<SiteCookie>,
     },
 }
 
@@ -483,6 +490,7 @@ pub struct ValidatedMedia {
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
     pub embed: Embed,
+    pub cookies: Vec<SiteCookie>,
 }
 
 fn check_title(title: Option<&str>) -> Result<(), ErrorCode> {
@@ -494,10 +502,21 @@ fn check_title(title: Option<&str>) -> Result<(), ErrorCode> {
     }
 }
 
+/// The page of a video. Its cookies must be the ones that a browser sends to this very site.
+pub fn validate_page(url: &str, cookies: &[SiteCookie]) -> Result<String, ErrorCode> {
+    let url = sanitize::validate_url(url).map_err(ErrorCode::from_sanitize)?;
+    let host = url::Url::parse(&url).ok();
+    let host = host.as_ref().and_then(url::Url::host_str);
+    if !cookies.is_empty() && !host.is_some_and(|host| SiteCookie::all_belong_to(host, cookies)) {
+        return Err(ErrorCode::HeaderRejected);
+    }
+    Ok(url)
+}
+
 impl MediaItem {
     /// Applies URL, file-name, folder and format-selector sanitization.
     pub fn validate(&self) -> Result<ValidatedMedia, ErrorCode> {
-        let url = sanitize::validate_url(&self.url).map_err(ErrorCode::from_sanitize)?;
+        let url = validate_page(&self.url, &self.cookies)?;
         let filename = self
             .filename
             .as_deref()
@@ -533,6 +552,7 @@ impl MediaItem {
             format_selector,
             allow_playlist: self.allow_playlist,
             embed: self.embed,
+            cookies: self.cookies.clone(),
         })
     }
 }

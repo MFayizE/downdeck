@@ -26,6 +26,7 @@
     AddUrlResult,
     ChecksumAlgo,
     FolderChoice,
+    OpenedView,
     PageVideo,
     QueueDto,
   } from "../../types";
@@ -37,6 +38,7 @@
 
   let {
     initialText = "",
+    torrents = [],
     queues = [],
     autoExtract = false,
     hasVideoHelper = true,
@@ -47,6 +49,8 @@
   }: {
     /** Goes into the field. A later value is added below what is there. */
     initialText?: string;
+    /** Files that another program has handed over. */
+    torrents?: OpenedView["torrents"];
     /** The named queues, beside the main one. */
     queues?: readonly QueueDto[];
     /** The settings extract every archive. */
@@ -103,6 +107,7 @@
   /** The lines of a batch that were not added. */
   let refused = $state<{ text: string; reason: string }[]>([]);
   let addedCount = $state(0);
+  let addedFiles = $state.raw<number[]>([]);
   /** Warnings of an imported `curl` command, which the user has to review. */
   let review = $state<string[] | null>(null);
   /** The address that the command gave: `review` is about this text only. */
@@ -130,7 +135,8 @@
   const own = $derived((ownTyped || ownAllowed) && { allowPrivateNetwork: true });
   const plainFtp = $derived(good.some((l) => /^ftp:/i.test(l.text)));
   const magnets = $derived(lines.filter((l) => l.kind === "magnet").length);
-  const canPause = $derived(lines.length === 0 || magnets < lines.length);
+  const files = $derived(torrents.filter((file) => !addedFiles.includes(file.place)));
+  const canPause = $derived(files.length + lines.length === 0 || magnets < lines.length);
   const hasFilename = $derived(
     !!single && !single.problem && single.kind !== "magnet" && videos.length === 0,
   );
@@ -155,7 +161,8 @@
   });
   const action = $derived.by(() => {
     if (isCurl) return "Read command";
-    return good.length > 1 && !oneFile ? `Add ${good.length} downloads` : "Add download";
+    const count = files.length + (oneFile ? 1 : good.length);
+    return count > 1 ? `Add ${count} downloads` : "Add download";
   });
 
   $effect(() => {
@@ -306,7 +313,7 @@
     error = null;
     refused = [];
     addedCount = 0;
-    if (lines.length === 0) {
+    if (files.length + lines.length === 0) {
       error = "Enter a link first.";
       return;
     }
@@ -330,6 +337,19 @@
         problem ||= messageOf(err, "The queue or the extraction could not be set.");
       }
     };
+    for (const { place, name } of files) {
+      try {
+        const { folder } = offeredFolder();
+        const result = await api.enqueueOpenedTorrent(place, seedRatio, folder);
+        if (result.added) await keep(result.added, name);
+        addedFiles = [...addedFiles, place];
+      } catch (err) {
+        busy = false;
+        error = `${name}: ${messageOf(err, "It could not be added.")}`;
+        if (added.length > 0) onAdded(added);
+        return;
+      }
+    }
     if (oneFile) {
       const xmlOrUrl = lines.map((line) => line.text).join("\n");
       const dest = destDir.trim() && { destDir: destDir.trim() };
@@ -425,6 +445,12 @@
     </span>
   </div>
 
+  {#if files.length > 0}
+    <p class="message" role="status">
+      {files.length > 1 ? "Torrent files" : "Torrent file"}:
+      <strong>{files.map((file) => file.name).join(", ")}</strong>
+    </p>
+  {/if}
   {#if single?.problem}
     <p class="error">{single.problem}</p>
   {/if}
@@ -579,7 +605,7 @@
       onChange={(on) => (extractChosen = on)}
     />
   {/if}
-  {#if magnets > 0}
+  {#if magnets + files.length > 0}
     <ShareChoice bind:ratio={seedRatio} />
   {/if}
   {#if queues.length > 0 && !startPaused}

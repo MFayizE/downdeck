@@ -235,6 +235,7 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
             referrer_url: None,
             headers: BTreeMap::default(),
             allow_private_network: true,
+            cookies: Vec::new(),
         })
         .await
         .expect("inspect fairplay");
@@ -247,6 +248,7 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
             referrer_url: None,
             headers: BTreeMap::default(),
             allow_private_network: true,
+            cookies: Vec::new(),
         })
         .await
         .expect("inspect widevine");
@@ -259,6 +261,7 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
             referrer_url: None,
             headers: BTreeMap::default(),
             allow_private_network: true,
+            cookies: Vec::new(),
         })
         .await
         .expect("inspect clear");
@@ -271,6 +274,7 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
             referrer_url: None,
             headers: BTreeMap::default(),
             allow_private_network: false,
+            cookies: Vec::new(),
         })
         .await
         .expect_err("loopback media inspect must be SSRF-blocked");

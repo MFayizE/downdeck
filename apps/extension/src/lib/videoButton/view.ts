@@ -11,6 +11,7 @@ export interface ViewActions {
   pick(row: VideoRow, extras: VideoExtras): void;
   best(): void;
   again(): void;
+  login(): void;
   hideHere(): void;
 }
 
@@ -216,6 +217,7 @@ export function createView(actions: ViewActions) {
       const note = el("p", "note problem", list.error);
       note.setAttribute("role", "alert");
       const buttons = el("div", "actions");
+      if (list.login) buttons.append(button("action", "Use my login", actions.login));
       if (list.again) buttons.append(button("action", "Try again", actions.again));
       if (list.best) buttons.append(button("action", "Download best quality", actions.best));
       fill(list.title ?? heading, list.durationMs, note, ...(buttons.childElementCount > 0 ? [buttons] : []));

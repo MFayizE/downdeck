@@ -30,7 +30,7 @@ use dm_protocol::v1::{
     ProtocolKind, ProxySpec, RefreshRequest, RefreshResponse, RefreshVerificationMethod,
     RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest,
     RuleTestResponse, ScheduleConfig, SearchResponse, SegmentProgress, SettingsPatch, SettingsView,
-    ShutdownRequest, VerifyRequest, VerifyResponse,
+    ShutdownRequest, SiteCookie, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -211,6 +211,9 @@ pub struct DownloadManager {
     settings: RwLock<SettingsView>,
     governor: Mutex<BandwidthGovernor>,
     ephemeral: Mutex<HashMap<String, EphemeralJobConfig>>,
+    /// The logins that `yt-dlp` needs for its videos. Nothing of them is ever written to a disk,
+    /// except for the private folder of a run.
+    video_logins: Mutex<HashMap<String, Vec<SiteCookie>>>,
     /// Makes a job's URL and its request config (headers, private-network opt-in) one unit:
     /// [`Self::commit_refresh`] writes both and [`Self::job_snapshot`] reads both under it.
     refresh_lock: tokio::sync::Mutex<()>,
@@ -341,6 +344,7 @@ impl DownloadManager {
             settings: RwLock::new(loaded_settings),
             governor: Mutex::new(BandwidthGovernor::new(loaded_schedule)),
             ephemeral: Mutex::new(HashMap::new()),
+            video_logins: Mutex::new(HashMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             running: Mutex::new(HashMap::new()),
             stopped_early: Mutex::new(Vec::new()),
@@ -601,6 +605,9 @@ impl DownloadManager {
         if let Ok(mut eph) = self.ephemeral.lock() {
             eph.clear();
         }
+        if let Ok(mut logins) = self.video_logins.lock() {
+            logins.clear();
+        }
 
         if let Err(err) = self.store.shutdown().await {
             warn!(error = %err, "SQLite WAL truncate shutdown returned error");
@@ -813,8 +820,15 @@ impl DownloadManager {
         }
     }
 
+    fn forget_login(&self, id: &str) {
+        if let Ok(mut logins) = self.video_logins.lock() {
+            logins.remove(id);
+        }
+    }
+
     /// Removes every settings row of one download ([`DOWNLOAD_KEYS`]).
     async fn delete_download_settings(&self, id: &str) {
+        self.forget_login(id);
         for key in DOWNLOAD_KEYS {
             let _ = self.store.delete_setting(&format!("{key}:{id}")).await;
         }
@@ -3546,6 +3560,7 @@ impl DaemonService for DaemonServiceAdapter {
             }
 
             mgr.scrub_ephemeral(&id);
+            mgr.forget_login(&id);
             if let Some(files) = &partial {
                 mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
                     .await;
@@ -4244,6 +4259,15 @@ impl DaemonService for DaemonServiceAdapter {
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             mgr.refuse_watched(req.dest_dir.as_deref())?;
             dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
+            crate::postproc_api::check_login(&req.url, &req.cookies)?;
+            let cookies = std::mem::take(&mut req.cookies);
+            if req.needs_login && cookies.is_empty() {
+                return Err(ApiError::conflict(
+                    ErrorCode::Conflict,
+                    policies::LOGIN_IS_GONE,
+                ));
+            }
+            req.needs_login = !cookies.is_empty();
             if dm_ipc::caller::is_remote() || !req.allow_private_network {
                 // Refused now and not only when it runs: `GuardProxy` checks this address again,
                 // and every other one that `yt-dlp` asks for.
@@ -4285,6 +4309,11 @@ impl DaemonService for DaemonServiceAdapter {
             // The runner finds the request here, now and when a paused job is resumed. It holds
             // no header and no credential.
             let id = uuid::Uuid::now_v7().to_string();
+            if req.needs_login
+                && let Ok(mut logins) = mgr.video_logins.lock()
+            {
+                logins.insert(id.clone(), cookies);
+            }
             req.dest_dir = Some(dest_dir.clone());
             let request =
                 serde_json::to_string(&req).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -4774,13 +4803,40 @@ fn compute_sample_block0_hash(sample: &[u8], total_bytes: Option<u64>) -> [u8; 3
     }
 }
 
+/// The last part of the path as a person reads it: `My%20film.mp4` is `My film.mp4`. It can hold
+/// separators after that, so it goes through `sanitize_filename` like every other name.
 fn filename_from_url(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     let seg = parsed.path_segments()?.next_back()?;
     if seg.is_empty() {
-        None
-    } else {
-        Some(seg.to_owned())
+        return None;
+    }
+    Some(dm_net::headers::percent_decode_utf8(seg).unwrap_or_else(|| seg.to_owned()))
+}
+
+#[cfg(test)]
+mod url_name_tests {
+    use super::filename_from_url;
+
+    #[test]
+    fn a_name_from_a_link_is_readable_and_stays_a_name() {
+        let name = |path: &str| {
+            let name = filename_from_url(&format!("https://example.com/{path}"));
+            name.map(|name| dm_core::sanitize_filename(&name))
+        };
+        for (path, expected) in [
+            ("a/My%20film.mp4?x=%20", "My film.mp4"),
+            ("Gr%C3%BC%C3%9Fe.txt", "Gr\u{fc}\u{df}e.txt"),
+            // Neither UTF-8 nor an escape: as it is.
+            ("caf%E9.txt", "caf%E9.txt"),
+            ("100%.txt", "100%.txt"),
+            // No way into another folder.
+            ("..%2F..%2Fevil.exe", "evil.exe"),
+            ("..%5C..%5Cevil.exe", "evil.exe"),
+        ] {
+            assert_eq!(name(path).as_deref(), Some(expected), "{path}");
+        }
+        assert_eq!(name("folder/"), None);
     }
 }
 

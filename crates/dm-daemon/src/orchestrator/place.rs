@@ -62,7 +62,7 @@ impl DownloadManager {
         }
         // Without the lock: a run that is being stopped may need it for its end.
         let row = self.store.get_download(id).await.map_err(db_to_api_error)?;
-        if self.place_torrent(&row.summary, wanted.dest_dir()).await? {
+        if self.place_torrent(&row.summary, &wanted).await? {
             let final_path = wanted.dest_dir().join(&row.summary.filename);
             return Ok(RelinkResponse {
                 id: id.to_owned(),

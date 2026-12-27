@@ -17,11 +17,13 @@ use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use dm_platform::{ProcessTreeGuard, configure_command_process_group};
+use dm_protocol::v1::SiteCookie;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use super::cookies::write_ephemeral_netscape_cookies;
 use super::private_temp::PrivateTempDir;
 use crate::sidecars::{SidecarError, SidecarKind, SidecarManager, VerifiedSidecar};
 
@@ -89,7 +91,7 @@ pub struct YtDlpOptions {
     pub embed_thumbnail: bool,
     pub verified_ffmpeg: Option<PathBuf>,
     pub js_runtime: Option<JsRuntime>,
-    /// Made by [`super::cookies::write_ephemeral_netscape_cookies`]. Nothing sets this yet.
+    /// Made by [`super::cookies::write_ephemeral_netscape_cookies`] for the run.
     pub cookies_file: Option<PathBuf>,
     /// The only way to the network, see [`dm_net::GuardProxy`]. `None` leaves it to `yt-dlp`.
     pub proxy: Option<String>,
@@ -175,6 +177,9 @@ pub enum RunnerError {
     /// `yt-dlp` ran and could not do it. The text is for the user.
     #[error("{0}")]
     YtDlp(String),
+    /// The site shows this only to people who are signed in. The text is for the user.
+    #[error("{0}")]
+    LoginNeeded(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -701,34 +706,48 @@ pub fn prepare_ytdlp(
 }
 
 /// Verifies the sidecars again and starts `yt-dlp` at once, in a private folder that is removed
-/// when it ends, however it ends.
+/// when it ends, however it ends. The `cookies` are in that folder.
 pub async fn run_ytdlp(
     sidecars: &SidecarManager,
     opts: &YtDlpOptions,
+    cookies: Vec<SiteCookie>,
     cancel: CancellationToken,
     on_line: mpsc::Sender<String>,
 ) -> Result<(), RunnerError> {
-    let opts = opts.clone();
-    let command = move |manager: &SidecarManager| prepare_ytdlp(manager, &opts);
-    run_in_private_folder(sidecars, &cancel, command, forward_lines(on_line)).await?;
+    let mut opts = opts.clone();
+    let command = move |manager: &SidecarManager, cookies_file| {
+        opts.cookies_file = cookies_file;
+        prepare_ytdlp(manager, &opts)
+    };
+    let read = forward_lines(on_line);
+    run_in_private_folder(sidecars, cookies, &cancel, command, read).await?;
     Ok(())
 }
 
 /// Starts the `yt-dlp` command line that `prepare` returns after it has verified the programs, and
-/// returns what `read` makes of the output. Dropping the future stops the program too.
+/// returns what `read` makes of the output. `prepare` gets the file with the `cookies`, if there are
+/// any. Dropping the future stops the program too.
 pub(super) async fn run_in_private_folder<T: Send + 'static>(
     sidecars: &SidecarManager,
+    cookies: Vec<SiteCookie>,
     cancel: &CancellationToken,
-    prepare: impl FnOnce(&SidecarManager) -> Result<(PathBuf, Vec<OsString>), RunnerError>
+    prepare: impl FnOnce(
+        &SidecarManager,
+        Option<PathBuf>,
+    ) -> Result<(PathBuf, Vec<OsString>), RunnerError>
     + Send
     + 'static,
     read: impl FnOnce(ChildStdout) -> T + Send + 'static,
 ) -> Result<Option<T>, RunnerError> {
     let manager = sidecars.clone();
     let stop = cancel.child_token();
+    let signed_in = !cookies.is_empty();
     let (command, folder) = tokio::task::spawn_blocking(move || {
         let temp = PrivateTempDir::create(manager.data_dir())?;
-        let (exe, args) = prepare(&manager)?;
+        let cookies_file = signed_in
+            .then(|| write_ephemeral_netscape_cookies(&temp, &cookies))
+            .transpose()?;
+        let (exe, args) = prepare(&manager, cookies_file)?;
         let mut command = prepare_command(&exe, &args, &temp, false);
         if args.iter().any(|arg| arg == "--proxy") {
             // These name hosts that `yt-dlp` and its FFmpeg would reach without the proxy.
@@ -749,7 +768,7 @@ pub(super) async fn run_in_private_folder<T: Send + 'static>(
     folder.remove().await;
     result
         .map(|(_, output)| output)
-        .map_err(|error| explain(error, has_runtime))
+        .map_err(|error| explain(error, has_runtime, signed_in))
 }
 
 /// The private folder of a running program. When the run is given up, the program is stopped first
@@ -777,7 +796,7 @@ impl Drop for RunFolder {
 }
 
 /// The reason that `yt-dlp` gave, without what only its developers need.
-fn explain(error: RunnerError, has_runtime: bool) -> RunnerError {
+fn explain(error: RunnerError, has_runtime: bool, signed_in: bool) -> RunnerError {
     let RunnerError::NonZeroExit(text) = error else {
         return error;
     };
@@ -788,11 +807,42 @@ fn explain(error: RunnerError, has_runtime: bool) -> RunnerError {
         .unwrap_or(&text);
     let reason = reason.split("; please report this issue").next();
     let reason = reason.unwrap_or_default().trim();
+    if wants_login(reason) {
+        // What follows names options of the program.
+        let reason = reason.split(". Use --").next().unwrap_or(reason);
+        let help = if signed_in {
+            "The site did not accept your login. Sign in there again in your browser"
+        } else {
+            "This video needs your login. Open its page in your browser, sign in, and use the \
+             button of the Downdeck extension on the video"
+        };
+        return RunnerError::LoginNeeded(format!("{help} ({reason})"));
+    }
     RunnerError::YtDlp(if !has_runtime && text.contains("JavaScript runtime") {
         format!("{NO_RUNTIME_HINT} ({reason})")
     } else {
         format!("yt-dlp could not load this: {reason}")
     })
+}
+
+/// Whether the site wants to know who asks. `yt-dlp` names its options for that in most of these
+/// answers.
+fn wants_login(reason: &str) -> bool {
+    const SIGNS: [&str; 7] = [
+        "--cookies",
+        "sign in",
+        "log in",
+        "login required",
+        "logged in",
+        "logged-in",
+        "members-only",
+    ];
+    let reason = reason.to_ascii_lowercase();
+    // Not the end of another word, as in "the blog in".
+    let starts_word = |at: usize| !reason[..at].ends_with(char::is_alphanumeric);
+    SIGNS
+        .iter()
+        .any(|sign| reason.match_indices(sign).any(|(at, _)| starts_word(at)))
 }
 
 /// Name of a file that never exists.
@@ -813,4 +863,42 @@ pub async fn run_ffmpeg_remux(
     }
     let args = build_ffmpeg_remux_args(recipe);
     run_process_tree_with_cancel(&verified.exe_path, &args, cancel, on_line).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(text: &str, signed_in: bool) -> RunnerError {
+        explain(RunnerError::NonZeroExit(text.to_owned()), true, signed_in)
+    }
+
+    #[test]
+    fn a_site_that_wants_a_login_is_told_from_other_problems() {
+        // As `yt-dlp` 2026 writes them.
+        for text in [
+            "ERROR: [youtube] a: Sign in to confirm you\u{2019}re not a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ",
+            "WARNING: x\nERROR: [vimeo] 1: This video is only available for registered users. Use --cookies, --cookies-from-browser, --username and --password",
+            "ERROR: [youtube] a: Private video. Sign in if you've been granted access to this video",
+            "ERROR: [x] 1: You need to log in to see this",
+        ] {
+            let RunnerError::LoginNeeded(message) = said(text, false) else {
+                panic!("{text}");
+            };
+            assert!(
+                message.starts_with("This video needs your login"),
+                "{message}"
+            );
+            assert!(!message.contains("--"), "{message}");
+            let again = said(text, true).to_string();
+            assert!(again.starts_with("The site did not accept"), "{again}");
+        }
+        for text in [
+            "ERROR: [youtube] a: Video unavailable",
+            "ERROR: [generic] 1: the blog in question is gone",
+            "ERROR: HTTP Error 404: Not Found",
+        ] {
+            assert!(matches!(said(text, false), RunnerError::YtDlp(_)), "{text}");
+        }
+    }
 }

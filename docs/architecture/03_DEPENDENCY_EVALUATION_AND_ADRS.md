@@ -209,6 +209,13 @@
 - **Key custody (OQ-06):** the maintainer (`MFayizE`) owns the release minisign key (GitHub protected Environment). Phase 2 development uses a clearly labelled dev/test public key that release builds refuse. Builds are unsigned pre-releases (with `SHA256SUMS` + SLSA provenance) until Authenticode / Developer ID certificates exist (pre-v1.0). Amended by the owner on 2026-12-26: from 0.2.0 on they are full releases, still unsigned.
 - **Trade-offs:** ~500 LOC of Rust + tests; no in-place macOS `.app` replacement in Phase 2 (handoff to installer/DMG; in-place replacement deferred).
 - **Verification:** desktop `cargo deny check` and `cargo tree --target <tier1> -i ring|reqwest|openssl|native-tls` zero matches on all 6 Tier-1 targets; negative tests for downgrade, unsigned/tampered manifest, and forged-version-with-old-installer.
+- **Update with one click (version 0.4.0, plan `in-app-update`):** the shell now also installs what it has checked. The rules above stay, with these names and additions:
+  - The signed list is `latest.json` with `latest.json.minisig`. It has one entry for each kind of installer, and the shell takes the one that fits its own installation (`bundle_type`). A portable copy, or a build without the public key, only opens the page of the release.
+  - The SHA-256 is checked by the daemon after the download and once more by the shell right before the file is used. The installer has no signature of its own: the signed list names its hash. The list has no `issued_at` and no channel; the highest version ever seen is kept in `ui-state.json`.
+  - The WebView has one command, `install_update`, without arguments.
+  - **Windows:** the `.exe` installer runs without questions (`/P /R /UPDATE`), the `.msi` with `msiexec /passive`. Both refuse to start while a running download would have to begin again.
+  - **macOS:** the app is copied out of the image beside the present one, its seal is checked, and both are exchanged in one step (`renamex_np` with `RENAME_SWAP`). When macOS refuses, the image opens and the user drags the app.
+  - **Linux:** an AppImage is replaced by a rename; a `.deb` or `.rpm` is installed by the package manager through `pkexec`, which asks for the password.
 - **Related lock (Gate 0.2):** `apps/desktop/src-tauri` is **excluded** from the root Cargo workspace with its own `Cargo.lock` and `deny.toml` (identical bans over all 6 Tier-1 targets); `tauri-plugin-http` is never shipped; `tauri-plugin-opener`/`-dialog`/`-notification` are invoked from Rust commands only (no `@tauri-apps/plugin-*` npm packages, no `opener:*`/`dialog:*` WebView capabilities).
 
 ### ADR-006: Strict Process-Boundary Isolation for Copyleft & Proprietary Sidecars

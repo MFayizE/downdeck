@@ -423,21 +423,6 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
             ))
             .unwrap(),
         ),
-        (
-            "update_check_view",
-            serde_json::to_string(&downdeck_desktop_lib::updater::UpdateCheckView {
-                current_version: "0.1.0".into(),
-                latest_version: Some("0.2.0".into()),
-                update_available: true,
-                released_at: Some("2026-12-20T00:00:00Z".into()),
-                notes: Some("Release notes".into()),
-                sha256: Some("ab".repeat(32)),
-                size_bytes: Some(5_000_000),
-                key_status: "unconfigured",
-                message: "A verified update is available.".into(),
-            })
-            .unwrap(),
-        ),
     ];
     // Pure read-only native host status check (temp home dir, never mock.dir) must leak no secrets.
     let nh_home = tempfile::TempDir::new().unwrap();
@@ -1148,7 +1133,7 @@ fn a_folder_choice_resolves_only_to_a_folder_that_rust_offered() {
         Arc::new(sup),
         PortableInfo::from_dirs(&dirs),
         UiStore::load(dir.path().join("ui-state.json")),
-        Vec::new(),
+        Arc::default(),
     );
     assert_eq!(state.offered_folder(Picked), None);
     assert_eq!(state.offered_folder(Recent(0)), None);
@@ -1269,7 +1254,7 @@ async fn chosen_torrent_and_metalink_files_are_sent_as_content() {
     };
 
     let torrent = write("SENTINEL.torrent", b"d4:infod4:name1:aee");
-    enqueue_torrent_file_impl(&sup, torrent, Some("D:/T".to_owned()))
+    enqueue_torrent_file_impl(&sup, torrent, Some("D:/T".to_owned()), None)
         .await
         .unwrap();
     let sent = mock.daemon.last_torrent.lock().unwrap().take().unwrap();
@@ -1287,13 +1272,13 @@ async fn chosen_torrent_and_metalink_files_are_sent_as_content() {
     let mut errors = Vec::new();
     let big = write("SENTINEL-big.torrent", &vec![b'a'; 18 * 1024 * 1024 + 1]);
     errors.push(
-        enqueue_torrent_file_impl(&sup, big, None)
+        enqueue_torrent_file_impl(&sup, big, None, None)
             .await
             .unwrap_err(),
     );
     let named = write("SENTINEL.exe", b"MZ");
     errors.push(
-        enqueue_torrent_file_impl(&sup, named, None)
+        enqueue_torrent_file_impl(&sup, named, None, None)
             .await
             .unwrap_err(),
     );
@@ -1409,6 +1394,7 @@ async fn app_info_holds_versions_and_no_location() {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "portable": true,
+            "canUpdate": false,
         })
     );
 }

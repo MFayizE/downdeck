@@ -58,6 +58,68 @@ export async function resolveStoreId(
   return null;
 }
 
+/** A cookie as the native host takes it, for yt-dlp. */
+export interface SiteCookie {
+  domain: string;
+  host_only: boolean;
+  path: string;
+  secure: boolean;
+  expires?: number;
+  name: string;
+  value: string;
+}
+
+/**
+ * The login for the page of a video. `off`: the person has not allowed it for this site. `private`: it
+ * would be the one of a private window, which never leaves the browser.
+ */
+export interface SiteLogin {
+  use: "on" | "off" | "private";
+  cookies: SiteCookie[];
+}
+
+export interface SiteLoginApi extends Pick<CredentialApi, "getAllCookieStores" | "getTabCookieStoreId"> {
+  hasCookiesPermission(host: string): Promise<boolean>;
+  isPrivateTab(tabId: number): Promise<boolean>;
+  getCookies(details: { url: string; storeId: string }): Promise<Array<Omit<SiteCookie, "host_only" | "expires"> & { hostOnly: boolean; expirationDate?: number }>>;
+}
+
+/** Exactly the cookies that the browser sends to `page`, and only for a site that the person has chosen. */
+export async function readSiteLogin(
+  page: URL,
+  tabId: number,
+  settings: Pick<ExtensionSettings, "trustedHosts">,
+  api: SiteLoginApi,
+): Promise<SiteLogin> {
+  const host = page.hostname.toLowerCase();
+  try {
+    if (await api.isPrivateTab(tabId)) return { use: "private", cookies: [] };
+    if (!hostMatchesRules(host, settings.trustedHosts) || !(await api.hasCookiesPermission(host))) {
+      return { use: "off", cookies: [] };
+    }
+    const storeId = await resolveStoreId({}, tabId, api);
+    if (!storeId) return { use: "off", cookies: [] };
+    // A tab character is allowed in a cookie, and would end the field in the file for yt-dlp.
+    const found = (await api.getCookies({ url: page.href, storeId })).filter(
+      ({ name, value }) => !/\p{Cc}/u.test(name + value),
+    );
+    return {
+      use: "on",
+      cookies: found.map(({ domain, hostOnly, path, secure, expirationDate, name, value }) => ({
+        domain,
+        host_only: hostOnly,
+        path,
+        secure,
+        ...(expirationDate ? { expires: Math.floor(expirationDate) } : {}),
+        name,
+        value,
+      })),
+    };
+  } catch {
+    return { use: "off", cookies: [] };
+  }
+}
+
 export function isAuthLikeError(code: string, httpStatus?: number): boolean {
   if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) return true;
   return /auth|awaitingrefresh|awaiting_refresh|401|403/i.test(code);

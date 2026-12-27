@@ -14,7 +14,7 @@ const stream = (url: string, over: Partial<DetectedStream> = {}): DetectedStream
 const hls = stream("https://cdn.example.com/a/master.m3u8", { kind: "hls" });
 
 describe("messages of the button", () => {
-  it("lets only four requests through, each with an http(s) address or none", () => {
+  it("lets only five requests through, each with an http(s) address or none", () => {
     expect(readVideoMessage({ type: "video_offer" })).toEqual({ type: "video_offer", src: null });
     expect(readVideoMessage({ type: "video_qualities" })).toEqual({ type: "video_qualities", src: null });
     expect(readVideoMessage({ type: "video_save", src: FILE, tabId: 9 })).toEqual({
@@ -32,6 +32,7 @@ describe("messages of the button", () => {
       choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", embedSubtitles: true },
     });
     expect(readVideoMessage({ type: "video_mute_host", choice: { kind: "file" } })).toEqual({ type: "video_mute_host", src: null });
+    expect(readVideoMessage({ type: "video_login", host: "bank.example" })).toEqual({ type: "video_login", src: null });
     for (const bad of [
       null,
       "video_offer",
@@ -527,6 +528,19 @@ describe("the button in a page", () => {
       await realClick();
       expect(panel().textContent).toContain("copy-protected");
       expect(buttonNamed("best quality") ?? buttonNamed("Try again")).toBeUndefined();
+    });
+
+    it("offers to use the login where the site wants one, and looks again after that", async () => {
+      const rows = list;
+      list = { rows: [], error: "The site shows this video only when you are signed in.", again: true, login: true };
+      await openList();
+      await realClick(buttonNamed("Use my login") as HTMLButtonElement);
+      expect(asked("video_login")).toEqual([{ type: "video_login", page: page() }]);
+      expect(panel().hidden).toBe(true);
+      list = rows;
+      await realClick();
+      expect(root().querySelectorAll(".row")).toHaveLength(3);
+      expect(buttonNamed("Use my login")).toBeUndefined();
     });
 
     it("shows the extras only for the video of a page, and the playlist only on one", async () => {

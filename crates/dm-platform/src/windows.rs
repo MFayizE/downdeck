@@ -10,13 +10,16 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
-    GetLastError, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+};
+use windows_sys::Win32::Security::Credentials::{
+    CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree,
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
@@ -37,7 +40,8 @@ use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess, OpenProcess,
     OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, STARTUPINFOW,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -255,15 +259,14 @@ pub fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// The programs that started this process, the nearest first, at most `levels`. The number of a process
-/// that has ended can belong to another one by now, so this is a hint and no proof.
-pub fn parent_programs(levels: usize) -> Vec<PathBuf> {
+/// The numbers of all processes, each with the one that started it.
+fn processes() -> std::collections::HashMap<u32, u32> {
+    let mut parents = std::collections::HashMap::new();
     // SAFETY: the call has no pointers. The handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return Vec::new();
+        return parents;
     }
-    let mut parents = std::collections::HashMap::new();
     // SAFETY: `PROCESSENTRY32W` is a plain C struct that is valid when zeroed.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0);
@@ -276,7 +279,13 @@ pub fn parent_programs(levels: usize) -> Vec<PathBuf> {
     }
     // SAFETY: `snapshot` is an open handle that is closed once.
     unsafe { CloseHandle(snapshot) };
+    parents
+}
 
+/// The programs that started this process, the nearest first, at most `levels`. The number of a process
+/// that has ended can belong to another one by now, so this is a hint and no proof.
+pub fn parent_programs(levels: usize) -> Vec<PathBuf> {
+    let parents = processes();
     let mut id = std::process::id();
     let mut programs = Vec::new();
     for _ in 0..levels {
@@ -295,16 +304,105 @@ fn program_of(process: u32) -> Option<PathBuf> {
     if handle.is_null() {
         return None;
     }
-    let mut buf = [0u16; 1024];
-    let mut len = 1024u32;
-    // SAFETY: `handle` is open, and `buf` has room for `len` characters.
-    let ok = unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &raw mut len)
-    };
+    let program = program_behind(handle);
     // SAFETY: `handle` is an open handle that is closed once.
     unsafe { CloseHandle(handle) };
+    program
+}
+
+/// The program of an open process, for a handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+fn program_behind(process: HANDLE) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut len = 1024u32;
+    // SAFETY: `process` is open, or the call fails, and `buf` has room for `len` characters.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &raw mut len)
+    };
     let path = buf.get(..usize::try_from(len).ok()?)?;
     (ok != 0).then(|| PathBuf::from(OsString::from_wide(path)))
+}
+
+/// See [`crate::uninstall::end_programs_in`]. Returns when the files are free, or after some seconds.
+pub(crate) fn end_programs_in(place: &Path) {
+    // Both paths in the same form: one of them can have short names, or go through a link.
+    let Ok(place) = place.canonicalize() else {
+        return;
+    };
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    for id in processes().into_keys() {
+        if id == std::process::id() {
+            continue;
+        }
+        // SAFETY: the call has no pointers. The handle is closed below.
+        let process = unsafe { OpenProcess(access, 0, id) };
+        if process.is_null() {
+            continue;
+        }
+        let program = program_behind(process).and_then(|program| program.canonicalize().ok());
+        if program.is_some_and(|program| program.starts_with(&place)) {
+            // SAFETY: `process` is open with the rights for both calls.
+            unsafe {
+                TerminateProcess(process, 0);
+                WaitForSingleObject(process, 5_000);
+            }
+        }
+        // SAFETY: `process` is an open handle that is closed once.
+        unsafe { CloseHandle(process) };
+    }
+}
+
+/// The names of all entries of `service` in the credential store. The names are `<account>.<service>`.
+fn credentials_of(service: &str) -> Result<Vec<Vec<u16>>, PlatformError> {
+    let ending: Vec<u16> = format!(".{service}").encode_utf16().collect();
+    let mut count = 0u32;
+    let mut list: *mut *mut CREDENTIALW = ptr::null_mut();
+    // SAFETY: a null filter means all entries of the user. Both out-pointers are on the stack.
+    let ok = unsafe { CredEnumerateW(ptr::null(), 0, &raw mut count, &raw mut list) };
+    if ok == 0 {
+        // SAFETY: the call has no arguments.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let context = "CredEnumerateW";
+        return Err(PlatformError::Win32 { code, context });
+    }
+    let mut names = Vec::new();
+    for index in 0..usize::try_from(count).unwrap_or(0) {
+        // SAFETY: `list` has `count` valid pointers to entries, and is freed only after this loop. The
+        // name of an entry ends with a zero.
+        let name = unsafe {
+            let entry = &**list.add(index);
+            if entry.Type != CRED_TYPE_GENERIC || entry.TargetName.is_null() {
+                continue;
+            }
+            let mut len = 0;
+            while *entry.TargetName.add(len) != 0 {
+                len += 1;
+            }
+            std::slice::from_raw_parts(entry.TargetName, len)
+        };
+        if name.len() > ending.len() && name.ends_with(&ending) {
+            names.push(name.iter().copied().chain([0]).collect());
+        }
+    }
+    // SAFETY: `list` comes from `CredEnumerateW` and is freed once.
+    unsafe { CredFree(list.cast()) };
+    Ok(names)
+}
+
+pub(crate) fn forget_credentials(service: &str) -> Result<usize, PlatformError> {
+    let names = credentials_of(service)?;
+    for name in &names {
+        // SAFETY: `name` ends with a zero.
+        if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+            // SAFETY: the call has no arguments.
+            let code = unsafe { GetLastError() };
+            let context = "CredDeleteW";
+            return Err(PlatformError::Win32 { code, context });
+        }
+    }
+    Ok(names.len())
 }
 
 /// Whether `window` (an `HWND`) is the one that the user works in now.
@@ -1236,6 +1334,82 @@ pub fn hkcu_delete_subkey(subkey: &str) -> Result<bool, PlatformError> {
         });
     }
     Ok(true)
+}
+
+/// What Windows can tell about the program that opens a kind of link or of file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssociationText {
+    /// The path of its program file.
+    Program,
+    /// The name that Windows shows.
+    Name,
+    /// The name of the type.
+    Type,
+}
+
+/// `name` is the scheme of a link or the ending of a file. The choice of the user counts, as it does
+/// for a click. `None`: no program opens it, or the program does not have what is asked for.
+pub fn association(
+    name: &str,
+    is_link: bool,
+    what: AssociationText,
+) -> Result<Option<String>, PlatformError> {
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCF_NONE, ASSOCSTR_EXECUTABLE,
+        ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID, AssocQueryStringW,
+    };
+
+    let name = to_wide_null(OsStr::new(name))?;
+    let open = to_wide_null(OsStr::new("open"))?;
+    let flags = ASSOCF_INIT_IGNOREUNKNOWN
+        | if is_link {
+            ASSOCF_IS_PROTOCOL
+        } else {
+            ASSOCF_NONE
+        };
+    let what = match what {
+        AssociationText::Program => ASSOCSTR_EXECUTABLE,
+        AssociationText::Name => ASSOCSTR_FRIENDLYAPPNAME,
+        AssociationText::Type => ASSOCSTR_PROGID,
+    };
+    // Longer than any path that the shell of Windows takes.
+    let mut text = [0u16; 2048];
+    let mut len = 2048u32;
+    // SAFETY: both names are NUL-terminated UTF-16, and `text` has room for `len` units.
+    let result = unsafe {
+        AssocQueryStringW(
+            flags,
+            what,
+            name.as_ptr(),
+            open.as_ptr(),
+            text.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    if result != 0 {
+        return Ok(None);
+    }
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(0);
+    let text = String::from_utf16_lossy(text.get(..end).unwrap_or_default());
+    Ok(Some(text).filter(|text| !text.is_empty()))
+}
+
+/// Tells Windows to read again which programs open what.
+pub fn associations_changed() {
+    use windows_sys::Win32::UI::Shell::{
+        SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify,
+    };
+
+    #[allow(clippy::cast_possible_wrap)]
+    // SAFETY: this event has no items, so both pointers are null.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST | SHCNF_FLUSH,
+            ptr::null(),
+            ptr::null(),
+        );
+    }
 }
 
 fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {

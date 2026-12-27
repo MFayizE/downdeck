@@ -1121,13 +1121,9 @@ jobs:
         with:
           tool: cargo-audit
       - name: cargo audit (desktop lockfile; real vulnerabilities fail immediately)
-        # Only the 3 Architect-approved Linux-only transitive `unmaintained` notices are ignored.
-        # review by 2027-03-19 (see docs/design/phase-2-supply-chain-audit.md, finding F4)
+        # No exceptions: see docs/design/phase-2-supply-chain-audit.md, finding F4.
         run: |
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings \
-            --ignore RUSTSEC-2026-0370 \
-            --ignore RUSTSEC-2026-0371 \
-            --ignore RUSTSEC-2026-0372
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings
       - name: Assert zero ring/reqwest/openssl/openssl-sys/native-tls/ssh2/libssh2-sys/axum-extra on all 6 Tier-1 targets
         working-directory: apps/desktop/src-tauri
         run: |
@@ -1369,7 +1365,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build:chrome:dev
           npx playwright install --with-deps chromium
-      - name: Run m33, m34, m35, m45, and m72 Chromium E2E tests
+      - name: Run m33, m34, m35, m45, m72, and login Chromium E2E tests
         working-directory: apps/extension
         run: |
           set -euo pipefail
@@ -1380,6 +1376,7 @@ jobs:
           node e2e/m35-e2e.mjs chromium
           node e2e/m45-e2e.mjs chromium
           node e2e/m72-e2e.mjs
+          node e2e/login-e2e.mjs
 
   extension-e2e-firefox:
     name: Browser Extension E2E (Firefox S1/S8)

@@ -38,13 +38,15 @@ export interface VideoRows {
   /** Whether asking again can help, and whether the best quality can be tried without a list. */
   again?: boolean;
   best?: boolean;
+  /** Whether the person can let Downdeck use the login for this site. */
+  login?: boolean;
   /** What would give more qualities. */
   hint?: string;
 }
 
 /** What the button in a page can ask. `page` is the address that the page has now. */
 export type VideoRequest = { src?: string; page?: string } & (
-  | { type: "video_offer" | "video_qualities" | "video_mute_host" }
+  | { type: "video_offer" | "video_qualities" | "video_mute_host" | "video_login" }
   | { type: "video_save"; choice?: VideoPick & VideoExtras }
 );
 
@@ -57,7 +59,7 @@ export interface VideoMessage {
   choice?: VideoPick & VideoExtras;
 }
 
-const TYPES: readonly unknown[] = ["video_offer", "video_qualities", "video_save", "video_mute_host"];
+const TYPES: readonly unknown[] = ["video_offer", "video_qualities", "video_save", "video_mute_host", "video_login"];
 const KINDS: readonly unknown[] = ["file", "stream", "media"];
 
 const isUint32 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffffffff;

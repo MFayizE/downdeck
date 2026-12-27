@@ -35,6 +35,7 @@ use dm_protocols::site_login::{FindLogin, Login};
 use tokio_util::sync::CancellationToken;
 
 mod media;
+pub(crate) use media::check_login;
 
 pub const POSTPROC_SETTINGS_DB_KEY: &str = "postproc_settings";
 /// Labels of the archive passwords in the vault (JSON list).

@@ -145,6 +145,9 @@ export type StreamFailure =
   | "no_space"
   | "install_ytdlp"
   | "no_answer"
+  | "login_needed"
+  | "login_refused"
+  | "login_private"
   | "refused"
   | "failed";
 
@@ -158,6 +161,7 @@ export function streamFailure(err: unknown): StreamFailure {
   if (err.daemonCode === "InsufficientDiskSpace") return "no_space";
   // The answer of the daemon while yt-dlp is missing, too old or not the file that was checked.
   if (err.http === 409 && err.daemonCode === "Conflict") return "install_ytdlp";
+  if (err.http === 403 && err.daemonCode === "Unauthorized") return "login_needed";
   if (err.http === 422) return "refused";
   return "failed";
 }
@@ -169,6 +173,9 @@ export const STREAM_FAILURE_TEXT: Record<StreamFailure, string> = {
   no_space: "There is not enough free disk space for this video.",
   install_ytdlp: "This site needs yt-dlp, a free helper. Install it in Downdeck: Settings, Browser and video.",
   no_answer: "Downdeck did not answer in time. Try again.",
+  login_needed: "The site shows this video only when you are signed in.",
+  login_refused: "The site did not accept your login. Sign in there, then try again.",
+  login_private: "This video needs a login, and Downdeck does not use the one of a private window.",
   refused: "Downdeck cannot save this video.",
   failed: "Downdeck could not read this video.",
 };

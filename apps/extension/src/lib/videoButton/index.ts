@@ -50,6 +50,7 @@ export function startVideoButton(ask: AskBackground, isReal = (event: Event): bo
     pick: ({ pick }, extras) => void onPick({ ...pick, ...extras }),
     best: () => void onPick({ kind: "media" }),
     again: () => void openMenu(),
+    login: () => void onLogin(),
     hideHere: () => void onHideHere(),
   });
   const { host, root } = view;
@@ -269,6 +270,13 @@ export function startVideoButton(ask: AskBackground, isReal = (event: Event): bo
       list = null;
     }
     showResult(ok, text);
+  };
+
+  /** The question comes in a window of the browser, where the page has no say. */
+  const onLogin = async (): Promise<void> => {
+    closeMenu();
+    const answer = await send({ type: "video_login" });
+    if (answer?.ok !== true) showResult(false, NO_ANSWER);
   };
 
   const onHideHere = async (): Promise<void> => {

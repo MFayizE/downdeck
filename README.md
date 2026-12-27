@@ -37,6 +37,8 @@ The [website](https://mfayize.github.io/downdeck/#download) picks the right file
 | **Without installing** | `downdeck-portable-…`. It keeps its data in its own folder and has the `downdeck` command in it |
 | **Home server** | the container image, see [Run it on a home server](#run-it-on-a-home-server) |
 
+**From 0.4.0 on, Downdeck updates itself.** *Update now* loads the new version, checks its signature, and starts it. Versions before that, the one without installing and the image for the home server are exchanged by hand.
+
 **Downdeck has no paid signature yet.** Your system says so at the first start:
 
 - **Windows:** choose *More info*, then *Run anyway*.
@@ -69,7 +71,7 @@ gh attestation verify <file> --repo MFayizE/downdeck
 | :--- | :--- |
 | **Web** | `http`, `https`, numbered files such as `part-[01-24].zip`, and copied `curl` commands, which are read and never run |
 | **Video streams** | Unprotected HLS and DASH streams as one `.mp4`, without any other program. For sites such as YouTube, Downdeck can load the free helper `yt-dlp` for you |
-| **Torrents** | `.torrent` files and magnet links, with web seeds. It uploads nothing until you choose how much to share |
+| **Torrents** | `.torrent` files and magnet links, with web seeds. A click on one opens Downdeck, if you want that. It uploads nothing until you choose how much to share |
 | **Several mirrors** | Metalink files, or simply all addresses of the same file |
 | **Clouds and code** | S3 and compatible storage (`s3://`), Hugging Face (`hf://`), GitHub releases (`gh://`) |
 | **Servers** | SFTP and FTPS. Plain FTP only when you allow it, because it protects nothing |
@@ -77,7 +79,7 @@ gh attestation verify <file> --repo MFayizE/downdeck
 
 ### In your browser
 
-The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list. A right click sends a single link, also a magnet link. Hold Alt while you click, and the browser keeps that one download.
+The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list. A right click sends a single link, also a magnet link. For a video that only members see, it asks whether Downdeck may use your login for that site, and Downdeck does not store it. Hold Alt while you click, and the browser keeps that one download.
 
 - **Chrome, Edge, Brave and other Chromium browsers:** the extension comes with the app. *Settings, Browser and video* shows the three steps to add it.
 - **Firefox:** the extension is finished, but Firefox only keeps extensions from Mozilla's store, and it is not there yet.
@@ -90,7 +92,7 @@ The extension hands your downloads over, puts a download button on videos, and c
 - A folder to watch: put in a list of links or a torrent, and it is added
 - A search over everything you have ever loaded
 - A pause on metered connections. The computer stays awake while something loads, and can switch itself off when all is done
-- "Download again" for a file that is gone, and the recycle bin for a file that you delete
+- "Download again" for a file that is gone, a new name or another folder for one that is there, and the recycle bin for a file that you delete
 
 ### After the download
 
@@ -161,7 +163,7 @@ How each number was measured is in [`docs/benchmarks/`](docs/benchmarks).
 ## Privacy and safety
 
 - No account, no adverts, no usage data.
-- Once a day, Downdeck asks GitHub for the number of the newest version. It sends nothing about you and installs nothing, and you can switch it off.
+- Once a day, Downdeck asks GitHub for the number of the newest version. It sends nothing about you, installs nothing by itself, and you can switch it off.
 - No open network port, unless you start the server yourself.
 - Passwords and keys go into the password store of your system. The portable version forgets them when it closes.
 - Downloads can be tied to your VPN. If the VPN drops, they stop. A proxy (HTTP or SOCKS5) counts for everything that Downdeck loads.
@@ -194,7 +196,7 @@ downdeck mcp                                      # let an AI assistant read the
 The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
 
 ```sh
-docker pull ghcr.io/mfayize/downdeck:0.3.0
+docker pull ghcr.io/mfayize/downdeck:0.4.0
 ```
 
 The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.

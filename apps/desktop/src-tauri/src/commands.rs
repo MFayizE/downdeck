@@ -32,6 +32,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
+use crate::link_programs::{self, Left, LinkKind, LinkProgramsView};
+use crate::opened::OpenedView;
 use crate::progress_window::{self, ArrangeProgressArgs, ProgressOptionsArgs, ProgressWindowView};
 use crate::save_prompt::{self, FinishSaveArgs, SavePromptView};
 use crate::startup::{self, StartupView};
@@ -1638,6 +1640,24 @@ pub async fn relink_download(
     relink_impl(&state.supervisor, args).await
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MoveArgs {
+    pub id: String,
+    pub filename: Option<String>,
+    /// Absent: it stays in its folder.
+    pub folder: Option<FolderChoice>,
+}
+
+/// Renames or moves a file. The web view sends no path.
+#[tauri::command]
+pub async fn move_download(state: State<'_, AppState>, args: MoveArgs) -> Result<(), CommandError> {
+    let folder = folder_path(&state, args.folder)?;
+    let id = validate_download_id(&args.id)?;
+    let now = save_prompt::look_up(&state, id).await?;
+    save_prompt::place(&state, now, folder.as_deref(), args.filename.as_deref()).await
+}
+
 /// Reveals a daemon-owned download path in the OS file manager strictly from Rust.
 /// Accepts ONLY a validated `download_id` (never a raw path from JS).
 #[tauri::command]
@@ -2093,14 +2113,10 @@ pub fn get_portable_status(state: State<'_, AppState>) -> PortableStatus {
     )
 }
 
-/// Returns (and clears) URLs forwarded from argv by a second launch or the first launch.
+/// The links and files that another program has handed over since the last call.
 #[tauri::command]
-pub fn take_pending_urls(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .pending_urls
-        .lock()
-        .map(|mut urls| std::mem::take(&mut *urls))
-        .unwrap_or_default()
+pub fn take_opened(state: State<'_, AppState>) -> OpenedView {
+    state.opened.take()
 }
 
 /// Explicit quit that leaves the daemon running.
@@ -2176,360 +2192,14 @@ mod disk_space_tests {
     }
 }
 
-enum FetchUpdateError {
-    RemoteNotFound,
-    Other(CommandError),
-}
-
-async fn cleanup_update_download(
-    sup: &Supervisor,
-    id: &str,
-    cancel_first: bool,
-    path: Option<&str>,
-) {
-    if cancel_first {
-        let cid = id.to_owned();
-        let _ = with_client(sup, |c| async move {
-            c.cancel(
-                &cid,
-                dm_protocol::v1::CancelRequest {
-                    delete_partial: true,
-                },
-            )
-            .await
-        })
-        .await;
-    }
-    if let Some(p) = path {
-        let _ = std::fs::remove_file(p);
-    }
-    let did = id.to_owned();
-    let _ = with_client(sup, |c| async move { c.delete_download(&did, true).await }).await;
-}
-
-async fn fetch_update_bytes_via_daemon(
-    sup: &Supervisor,
-    url: String,
-    dest_dir: &std::path::Path,
-) -> Result<Vec<u8>, FetchUpdateError> {
-    let req = EnqueueRequest {
-        url,
-        referrer_url: None,
-        source_title: Some("Downdeck Update Check".to_owned()),
-        headers: BTreeMap::new(),
-        dest_dir: Some(dest_dir.to_string_lossy().into_owned()),
-        filename: None,
-        priority_mode: PriorityMode::Sequential,
-        expected_checksum: None,
-        proxy: None,
-        max_conns: Some(1),
-        max_bps: None,
-        allow_private_network: false,
-        start_paused: false,
-        tags: vec!["updater".to_owned()],
-        notes: None,
-        allowed_hosts: None,
-        idempotency_key: None,
-        scheme: dm_protocol::v1::SchemeOptions::default(),
-    };
-    let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
-        .await
-        .map_err(FetchUpdateError::Other)?;
-    let enq_id = enq.id;
-    for _ in 0..80 {
-        let id = enq_id.clone();
-        let d = match with_client(sup, |c| async move { c.get_download(&id).await }).await {
-            Ok(detail) => detail,
-            Err(err) => {
-                cleanup_update_download(sup, &enq_id, true, None).await;
-                return Err(FetchUpdateError::Other(err));
-            }
-        };
-        match d.summary.state {
-            DownloadState::Completed => {
-                let Some(path) = d.summary.final_path else {
-                    cleanup_update_download(sup, &enq_id, false, None).await;
-                    return Err(FetchUpdateError::Other(CommandError::Internal {
-                        message: "update file missing final path".to_owned(),
-                    }));
-                };
-                let Ok(meta) = std::fs::metadata(&path) else {
-                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
-                    return Err(FetchUpdateError::Other(CommandError::Internal {
-                        message: "could not stat downloaded update manifest".to_owned(),
-                    }));
-                };
-                if meta.len() > 1024 * 1024 {
-                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
-                    return Err(FetchUpdateError::Other(CommandError::Validation {
-                        message: "update manifest exceeds 1 MiB limit".to_owned(),
-                    }));
-                }
-                let Ok(bytes) = std::fs::read(&path) else {
-                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
-                    return Err(FetchUpdateError::Other(CommandError::Internal {
-                        message: "could not read downloaded update manifest".to_owned(),
-                    }));
-                };
-                cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
-                return Ok(bytes);
-            }
-            DownloadState::Failed => {
-                let is_not_found =
-                    d.summary.error_code == Some(dm_protocol::error::ErrorCode::NotFound);
-                cleanup_update_download(sup, &enq_id, false, d.summary.final_path.as_deref()).await;
-                if is_not_found {
-                    return Err(FetchUpdateError::RemoteNotFound);
-                }
-                return Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
-                    message: "Could not download the signed update manifest.".to_owned(),
-                }));
-            }
-            DownloadState::Cancelled => {
-                cleanup_update_download(sup, &enq_id, false, d.summary.final_path.as_deref()).await;
-                return Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
-                    message: "Update manifest download was cancelled.".to_owned(),
-                }));
-            }
-            _ => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
-        }
-    }
-    cleanup_update_download(sup, &enq_id, true, None).await;
-    Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
-        message: "Timed out waiting for update manifest download.".to_owned(),
-    }))
-}
-
-/// Checks for a signed release update **strictly through `downdeck-daemon`** (zero WebView HTTP,
-/// zero background auto-checks on startup). Fails closed with zero network traffic when no
-/// production minisign public key (`DOWNDECK_MINISIGN_PUBKEY`) is compiled in.
-pub async fn check_for_updates_impl(
-    sup: &Supervisor,
-    dest_dir: &std::path::Path,
-) -> Result<(crate::updater::UpdateCheckView, Option<(String, String)>), CommandError> {
-    let current = env!("CARGO_PKG_VERSION").to_owned();
-    let Some(pubkey) = crate::updater::release_minisign_pubkey() else {
-        return Ok((
-            crate::updater::UpdateCheckView {
-                current_version: current,
-                latest_version: None,
-                update_available: false,
-                released_at: None,
-                notes: None,
-                sha256: None,
-                size_bytes: None,
-                key_status: "unconfigured",
-                message: "Signed release updates are not enabled in this build.".to_owned(),
-            },
-            None,
-        ));
-    };
-
-    let manifest_url = crate::updater::LATEST_MANIFEST_URL.to_owned();
-    let sig_url = crate::updater::LATEST_SIG_URL.to_owned();
-    let no_manifest = || {
-        (
-            crate::updater::UpdateCheckView {
-                current_version: current.clone(),
-                latest_version: None,
-                update_available: false,
-                released_at: None,
-                notes: None,
-                sha256: None,
-                size_bytes: None,
-                key_status: "release",
-                message: "No published signed update manifest found yet.".to_owned(),
-            },
-            None,
-        )
-    };
-    let raw_manifest = match fetch_update_bytes_via_daemon(sup, manifest_url, dest_dir).await {
-        Ok(b) => b,
-        Err(FetchUpdateError::RemoteNotFound) => return Ok(no_manifest()),
-        Err(FetchUpdateError::Other(err)) => return Err(err),
-    };
-    let raw_sig = match fetch_update_bytes_via_daemon(sup, sig_url, dest_dir).await {
-        Ok(b) => b,
-        Err(FetchUpdateError::RemoteNotFound) => return Ok(no_manifest()),
-        Err(FetchUpdateError::Other(err)) => return Err(err),
-    };
-
-    let sig_text = String::from_utf8(raw_sig).map_err(|_| CommandError::Validation {
-        message: "update signature is not valid UTF-8".to_owned(),
-    })?;
-    let verified = crate::updater::verify_manifest_and_extract_artifact(
-        &raw_manifest,
-        &sig_text,
-        pubkey,
-        &current,
-        crate::updater::current_platform_key(),
-        crate::updater::PINNED_RELEASE_PREFIX,
-    );
-    match verified {
-        Ok((manifest, artifact)) => Ok((
-            crate::updater::UpdateCheckView {
-                current_version: current,
-                latest_version: Some(manifest.version),
-                update_available: true,
-                released_at: Some(manifest.released_at),
-                notes: Some(manifest.notes),
-                sha256: Some(artifact.sha256.clone()),
-                size_bytes: artifact.size_bytes,
-                key_status: "release",
-                message: "A verified update is available.".to_owned(),
-            },
-            Some((artifact.url, artifact.sha256)),
-        )),
-        Err(crate::updater::UpdaterError::DowngradeOrEqual { offered, .. }) => Ok((
-            crate::updater::UpdateCheckView {
-                current_version: current,
-                latest_version: Some(offered),
-                update_available: false,
-                released_at: None,
-                notes: None,
-                sha256: None,
-                size_bytes: None,
-                key_status: "release",
-                message: "You are already on the latest version.".to_owned(),
-            },
-            None,
-        )),
-        Err(err) => Err(CommandError::Validation {
-            message: err.to_string(),
-        }),
-    }
-}
-
+/// Exchanges Downdeck for the newest version, and tells the user what happens next. The web view names
+/// neither a version nor a file.
 #[tauri::command]
-pub async fn check_for_updates<R: Runtime>(
+pub async fn install_update<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<crate::updater::UpdateCheckView, CommandError> {
-    if let Ok(mut guard) = state.verified_update.lock() {
-        *guard = None;
-    }
-    let dest_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|_| CommandError::Internal {
-            message: "Could not resolve update cache directory.".to_owned(),
-        })?
-        .join("updates");
-    let _ = std::fs::create_dir_all(&dest_dir);
-    let (view, verified) = check_for_updates_impl(&state.supervisor, &dest_dir).await?;
-    if let Ok(mut guard) = state.verified_update.lock() {
-        *guard = verified.map(|(url, sha)| (url, sha, None));
-    }
-    Ok(view)
-}
-
-#[tauri::command]
-pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult, CommandError> {
-    if crate::updater::release_minisign_pubkey().is_none() {
-        return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this build.".to_owned(),
-        });
-    }
-    let (url, sha256) = state
-        .verified_update
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .map(|(u, s, _)| (u, s))
-        .ok_or_else(|| CommandError::Validation {
-            message: "No verified update is pending. Run Check for updates first.".to_owned(),
-        })?;
-    let req = EnqueueRequest {
-        url,
-        referrer_url: None,
-        source_title: Some("Downdeck Update Installer".to_owned()),
-        headers: BTreeMap::new(),
-        dest_dir: None,
-        filename: None,
-        priority_mode: PriorityMode::NormalSegmented,
-        expected_checksum: Some(dm_protocol::v1::ChecksumSpec {
-            algo: ChecksumAlgo::Sha256,
-            hex: sha256.clone(),
-        }),
-        proxy: None,
-        max_conns: None,
-        max_bps: None,
-        allow_private_network: false,
-        start_paused: false,
-        tags: vec!["updater".to_owned()],
-        notes: None,
-        allowed_hosts: None,
-        idempotency_key: None,
-        scheme: dm_protocol::v1::SchemeOptions::default(),
-    };
-    let resp = with_client(&state.supervisor, |c| async move { c.enqueue(&req).await }).await?;
-    if let Ok(mut guard) = state.verified_update.lock()
-        && let Some(entry) = guard.as_mut()
-    {
-        entry.2 = Some(resp.id.clone());
-    }
-    Ok(AddUrlResult {
-        id: resp.id,
-        state: resp.state,
-        duplicate_of: resp.dedup_warning.map(|w| w.existing_id),
-    })
-}
-
-#[tauri::command]
-pub async fn open_downloaded_update<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, AppState>,
-) -> Result<(), CommandError> {
-    if crate::updater::release_minisign_pubkey().is_none() {
-        return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this build.".to_owned(),
-        });
-    }
-    let (expected_sha, dl_id) = state
-        .verified_update
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .and_then(|(_, sha, id)| id.map(|i| (sha, i)))
-        .ok_or_else(|| CommandError::Validation {
-            message: "No downloaded update is ready to open.".to_owned(),
-        })?;
-    let id_detail = dl_id.clone();
-    let detail = with_client(&state.supervisor, |c| async move {
-        c.get_download(&id_detail).await
-    })
-    .await?;
-    if detail.summary.state != DownloadState::Completed {
-        return Err(CommandError::Validation {
-            message: "Update installer download has not completed yet.".to_owned(),
-        });
-    }
-    let path = detail
-        .summary
-        .final_path
-        .filter(|p| std::path::Path::new(p).is_file())
-        .ok_or_else(|| CommandError::Validation {
-            message: "Update installer file is missing on disk.".to_owned(),
-        })?;
-    let req = VerifyRequest {
-        algo: Some(ChecksumAlgo::Sha256),
-        expected_hex: Some(expected_sha),
-        ..VerifyRequest::default()
-    };
-    let verify = with_client(&state.supervisor, |c| async move {
-        c.verify(&dl_id, &req).await
-    })
-    .await?;
-    if !verify.matched {
-        return Err(CommandError::Validation {
-            message: "Update installer SHA-256 verification failed; refusing to open.".to_owned(),
-        });
-    }
-    app.opener()
-        .open_path(path, None::<&str>)
-        .map_err(|_| CommandError::Internal {
-            message: "Could not launch the update installer.".to_owned(),
-        })
+) -> Result<&'static str, CommandError> {
+    crate::self_update::install(&app, &state).await
 }
 
 /// Shared by the tray and the quit commands: pause/resume-all with a UI-agnostic result.
@@ -3537,6 +3207,40 @@ pub fn set_start_with_computer(
         .map_err(|message| CommandError::Internal { message })
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenLinksHereArgs {
+    pub kind: LinkKind,
+}
+
+/// Which programs open magnet links and `.torrent` files. Asks the system, so not on the main thread.
+#[tauri::command]
+pub async fn get_link_programs(
+    state: State<'_, AppState>,
+) -> Result<Option<LinkProgramsView>, CommandError> {
+    let portable = state.portable.portable;
+    blocking(move || Ok(link_programs::view(portable))).await
+}
+
+/// Lets Downdeck open one kind from now on. Where the system leaves the choice to the user, its
+/// settings open.
+#[tauri::command]
+pub async fn open_links_here<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: OpenLinksHereArgs,
+) -> Result<Option<LinkProgramsView>, CommandError> {
+    let portable = state.portable.portable;
+    let internal = |message| CommandError::Internal { message };
+    let left = blocking(move || link_programs::take(portable, args.kind).map_err(internal)).await?;
+    if let Left::Choose(page) = left {
+        app.opener()
+            .open_url(page, None::<&str>)
+            .map_err(|_| internal("The settings of the system could not be opened.".to_owned()))?;
+    }
+    blocking(move || Ok(link_programs::view(portable))).await
+}
+
 const MAX_OPENSSH_PUBKEY_BYTES: usize = 4096;
 const MAX_METALINK_INPUT_BYTES: usize = 1_048_576;
 const MAX_TORRENT_INPUT_BYTES: usize = 24 * 1024 * 1024;
@@ -4140,6 +3844,9 @@ pub struct EnqueueTorrentFileArgs {
     pub folder: Option<FolderChoice>,
     /// The complete download that is the file. Then nobody is asked, and its own folder counts.
     pub download_id: Option<String>,
+    /// The place of a file that another program has handed over.
+    pub opened: Option<usize>,
+    pub seed_ratio: Option<f64>,
 }
 
 /// The new download, or `cancelled` when the user closed the file picker.
@@ -4372,11 +4079,13 @@ pub struct AppInfoView {
     pub os: &'static str,
     pub arch: &'static str,
     pub portable: bool,
+    /// Downdeck can exchange itself for a newer version.
+    pub can_update: bool,
 }
 
 /// Text from a file or a server: no control characters, no characters that turn the reading
 /// direction, and a bounded length.
-fn display_text(raw: &str) -> String {
+pub(crate) fn display_text(raw: &str) -> String {
     raw.chars()
         .filter(|c| {
             !c.is_control()
@@ -4473,6 +4182,7 @@ pub async fn app_info_impl(sup: &Supervisor, portable: bool) -> AppInfoView {
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         portable,
+        can_update: crate::self_update::is_possible(portable),
     }
 }
 
@@ -4499,6 +4209,7 @@ pub async fn enqueue_torrent_file_impl(
     sup: &Supervisor,
     path: std::path::PathBuf,
     dest_dir: Option<String>,
+    seed_ratio: Option<f64>,
 ) -> Result<AddUrlResult, CommandError> {
     let text = blocking(move || {
         read_chosen(&path, &["torrent"], MAX_TORRENT_FILE_BYTES)
@@ -4509,7 +4220,7 @@ pub async fn enqueue_torrent_file_impl(
         magnet_or_torrent_b64: text,
         dest_dir,
         selected_files: None,
-        seed_ratio: None,
+        seed_ratio,
         allow_lan_peers: None,
         allow_private_network: None,
     })?;
@@ -4563,6 +4274,7 @@ pub async fn inspect_stream_impl(
             referrer_url: None,
             headers,
             allow_private_network,
+            cookies: Vec::new(),
         };
         return with_client(sup, |c| async move { c.inspect_media(&request).await })
             .await
@@ -4599,6 +4311,8 @@ pub async fn enqueue_stream_impl(
             source_title: video.title.as_deref().map(display_text),
             tags: Vec::new(),
             start_paused: args.start_paused.unwrap_or(false),
+            cookies: Vec::new(),
+            needs_login: false,
         };
         return with_client(sup, |c| async move { c.enqueue_media(&request).await })
             .await
@@ -4752,16 +4466,21 @@ pub async fn enqueue_torrent_file<R: Runtime>(
 ) -> Result<EnqueueFileResult, CommandError> {
     if let Some(id) = args.download_id {
         let (path, folder) = downloaded_file(&state.supervisor, &id).await?;
-        return enqueue_torrent_file_impl(&state.supervisor, path, folder)
+        return enqueue_torrent_file_impl(&state.supervisor, path, folder, None)
             .await
             .map(EnqueueFileResult::added);
     }
     let dest_dir = folder_path(&state, args.folder)?;
-    let filter = Some(("Torrent", &["torrent"][..]));
-    let Some(path) = pick_existing(&app, "Choose a .torrent file", filter).await? else {
+    let path = if let Some(place) = args.opened {
+        state.opened.torrent(place)
+    } else {
+        let filter = Some(("Torrent", &["torrent"][..]));
+        pick_existing(&app, "Choose a .torrent file", filter).await?
+    };
+    let Some(path) = path else {
         return Ok(EnqueueFileResult::cancelled());
     };
-    enqueue_torrent_file_impl(&state.supervisor, path, dest_dir)
+    enqueue_torrent_file_impl(&state.supervisor, path, dest_dir, args.seed_ratio)
         .await
         .map(EnqueueFileResult::added)
 }

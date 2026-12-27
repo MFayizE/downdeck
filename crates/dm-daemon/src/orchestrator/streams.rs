@@ -243,7 +243,8 @@ fn file_name(requested: Option<&str>, title: Option<&str>, url: &url::Url) -> St
     }
     let from_url = || {
         let last = url.path_segments()?.next_back()?;
-        let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+        let last = dm_net::headers::percent_decode_utf8(last).unwrap_or_else(|| last.to_owned());
+        let stem = last.rsplit_once('.').map_or(&*last, |(stem, _)| stem);
         (!stem.is_empty()).then(|| stem.to_owned())
     };
     let stem = title

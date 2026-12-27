@@ -86,6 +86,7 @@ export function mockTauri(options) {
       ];
   const count = (key) =>
     rows.reduce((all, r) => ({ ...all, [r[key]]: (all[r[key]] ?? 0) + 1 }), {});
+  const openers = { magnet: { opener: "other", name: "qBittorrent" }, torrent: { opener: "nobody" } };
   const prefs = {
     theme: options.theme ?? "light",
     density: "default",
@@ -177,7 +178,12 @@ export function mockTauri(options) {
     }),
     get_ui_preferences: () => prefs,
     update_ui_preferences: ({ patch }) => Object.assign(prefs, patch),
-    take_pending_urls: () => [],
+    take_opened: () => ({ links: [], torrents: [] }),
+    get_link_programs: () => openers,
+    open_links_here: ({ args }) => {
+      openers[args.kind] = { opener: "downdeck" };
+      return openers;
+    },
     get_stats: () => ({
       countsByState: count("state"),
       countsByCategory: count("category"),
@@ -346,7 +352,13 @@ export function mockTauri(options) {
       os: "windows",
       arch: "x86_64",
       portable: false,
+      canUpdate: options.byHand !== true,
     }),
+    // The page decides when the update is through.
+    install_update: () =>
+      new Promise((done, fail) => {
+        window.__update = { done, fail: (message) => fail({ kind: "validation", message }) };
+      }),
     get_clipboard_monitor: () => false,
     get_start_with_computer: () => startup,
     set_start_with_computer: ({ args }) => (startup = { ...startup, on: args.enabled }),
@@ -436,7 +448,7 @@ export function mockTauri(options) {
       if (cmd.startsWith("plugin:")) return null;
       window.__calls.push({ cmd, args });
       const answer = answers[cmd];
-      return answer ? structuredClone(answer(args)) : null;
+      return answer ? structuredClone(await answer(args)) : null;
     },
   };
 }

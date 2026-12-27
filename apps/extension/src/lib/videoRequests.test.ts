@@ -51,6 +51,8 @@ function setup(streams: DetectedStream[] = [], inspections: Record<string, Strea
       ok: true,
       ...(op === "inspect_media" ? { options: [{ label: "1080p", ext: "MP4", format_selector: "best" }] } : { id: "m1" }),
     })),
+    login: vi.fn<VideoDeps["login"]>(async () => ({ use: "off", cookies: [] })),
+    askForLogin: vi.fn(async () => {}),
     inspectStream: vi.fn(async (_tab: number, url: string): Promise<InspectResult> => {
       const found = inspections[new URL(url).pathname] ?? { ok: false, error: "failed" };
       return "ok" in found ? found : { ok: true, inspection: found };
@@ -85,6 +87,48 @@ describe("the page of a video", () => {
     // A page can say whatever it likes about its own site only.
     await list({ page: "https://bank.example/" });
     expect(deps.request).toHaveBeenLastCalledWith("inspect_media", { url: asker.url });
+  });
+});
+
+describe("a video that needs a login", () => {
+  const refused = () => new NativeClientError("daemon", "This video needs your login.", 403, "Unauthorized");
+  const cookies = [{ domain: "example.com", host_only: true, path: "/", secure: true, name: "sid", value: "secret" }];
+  const save: VideoRequest = { type: "video_save", choice: { kind: "media" } };
+
+  it("offers to use the login, and asks for the site of the page outside of it", async () => {
+    const { deps, ask, list } = setup();
+    deps.request.mockRejectedValue(refused());
+    expect(await list()).toEqual({ rows: [], error: STREAM_FAILURE_TEXT.login_needed, again: true, login: true, best: false, title: "A page" });
+    expect(deps.askForLogin).not.toHaveBeenCalled();
+    // A player in a frame: the login is the one of its own site.
+    const frame = { ...asker, frameId: 3, url: "https://Player.example/embed/1" };
+    expect(await ask({ type: "video_login", page: "https://bank.example/" }, frame)).toEqual({ ok: true });
+    expect(deps.askForLogin).toHaveBeenCalledExactlyOnceWith("player.example", 7);
+    deps.settings.mockResolvedValue({ ...defaultSettings(), videoButton: false });
+    expect(await ask({ type: "video_login" })).toEqual({ ok: false });
+    expect(deps.askForLogin).toHaveBeenCalledOnce();
+  });
+
+  it("sends the login with the look and with the download", async () => {
+    const { deps, ask, list } = setup();
+    deps.login.mockResolvedValue({ use: "on", cookies });
+    expect((await list()).rows).toHaveLength(1);
+    expect(deps.login).toHaveBeenLastCalledWith(new URL(asker.url!), 7);
+    expect(deps.request).toHaveBeenLastCalledWith("inspect_media", { url: asker.url, cookies });
+    expect(await ask(save)).toMatchObject({ ok: true });
+    expect(deps.request).toHaveBeenLastCalledWith("enqueue_media", { url: asker.url, source_title: "A page", cookies });
+    // Nothing of it goes back to the page.
+    expect(JSON.stringify([await list(), await ask(save)])).not.toContain("secret");
+  });
+
+  it.each([["on", "login_refused"], ["private", "login_private"]] as const)("says why the login does not help: %s", async (use, why) => {
+    const { deps, ask, list } = setup();
+    deps.login.mockResolvedValue({ use, cookies: use === "on" ? cookies : [] });
+    deps.request.mockRejectedValue(refused());
+    const rows = await list();
+    expect(rows.error).toBe(STREAM_FAILURE_TEXT[why]);
+    expect(rows.login).toBeUndefined();
+    expect(await ask(save)).toEqual({ ok: false, text: STREAM_FAILURE_TEXT[why] });
   });
 });
 

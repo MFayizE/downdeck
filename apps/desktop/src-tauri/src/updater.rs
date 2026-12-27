@@ -4,14 +4,16 @@
 //! Security invariants enforced strictly in Rust (structurally preventing `CVE-2026-95624`/`95625`):
 //! 1. Detached Ed25519 minisign signature (`minisign-verify 0.3.2`) is verified over the exact raw
 //!    manifest bytes **before** JSON parsing.
-//! 2. Strict semver ordering (`manifest.version > env!("CARGO_PKG_VERSION")`); no downgrade or
-//!    override flag exists on the IPC surface.
+//! 2. Strict semver ordering (`manifest.version > env!("CARGO_PKG_VERSION")`, and not lower than the
+//!    highest version that a signed list has ever offered here); no downgrade or override flag exists
+//!    on the IPC surface.
 //! 3. Artifact URLs must be `https://`, `<= 8 KiB`, free of userinfo/control chars, and match the
 //!    pinned release URL prefix.
-//! 4. Each platform artifact MUST carry a 64-character hexadecimal `sha256` digest that is passed
-//!    to `downdeck-daemon` enqueue + verified before user-confirmed `open_path`.
-//! 5. This manifest is fetched only when explicitly clicked. The daily note about a new version reads
-//!    the list of releases on GitHub, through the daemon, and neither loads nor installs anything.
+//! 4. Each platform artifact MUST carry a 64-character hexadecimal `sha256` digest. The daemon checks
+//!    it after the download, and `self_update` once more right before the file is used.
+//! 5. This manifest is fetched only when the user clicks on "Update now". The daily note about a new
+//!    version reads the list of releases on GitHub, through the daemon, and neither loads nor installs
+//!    anything.
 
 use std::collections::BTreeMap;
 
@@ -68,30 +70,20 @@ pub struct UpdateManifest {
     pub platforms: BTreeMap<String, UpdateArtifact>,
 }
 
-/// Result returned to the WebView when checking for updates (never leaks raw keys or paths).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateCheckView {
-    pub current_version: String,
-    pub latest_version: Option<String>,
-    pub update_available: bool,
-    pub released_at: Option<String>,
-    pub notes: Option<String>,
-    pub sha256: Option<String>,
-    pub size_bytes: Option<u64>,
-    pub key_status: &'static str,
-    pub message: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdaterError {
     BadSignature(String),
     InvalidManifest(String),
     InvalidVersion(String),
-    DowngradeOrEqual { current: String, offered: String },
+    DowngradeOrEqual {
+        current: String,
+        offered: String,
+    },
     UntrustedUrl(String),
     InvalidSha256,
     MissingPlatform(String),
+    /// A signed list from before, played back.
+    OlderThanSeen(String),
 }
 
 impl std::fmt::Display for UpdaterError {
@@ -106,29 +98,12 @@ impl std::fmt::Display for UpdaterError {
             Self::UntrustedUrl(msg) => write!(f, "untrusted artifact URL: {msg}"),
             Self::InvalidSha256 => f.write_str("artifact sha256 must be 64 hexadecimal characters"),
             Self::MissingPlatform(p) => write!(f, "no update artifact published for {p}"),
+            Self::OlderThanSeen(v) => write!(f, "the list is older than one with version {v}"),
         }
     }
 }
 
 impl std::error::Error for UpdaterError {}
-
-/// Current target platform key used to index `UpdateManifest::platforms`.
-#[must_use]
-pub fn current_platform_key() -> &'static str {
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "windows-x86_64"
-    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
-        "windows-aarch64"
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "macos-aarch64"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "macos-x86_64"
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        "linux-aarch64"
-    } else {
-        "linux-x86_64"
-    }
-}
 
 /// Simple, strict SemVer tuple (`major.minor.patch`, optional `-prerelease`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,13 +237,14 @@ pub fn validate_artifact_url(raw: &str, pinned_prefix: &str) -> Result<String, U
 }
 
 /// Verifies detached Ed25519 minisign signature over raw manifest bytes **first**, then parses JSON,
-/// enforces strict `offered > current` SemVer, validates the platform artifact URL prefix, and
-/// validates the required 64-hex `sha256` digest.
+/// enforces strict `offered > current` SemVer and `offered >= newest_seen`, validates the platform
+/// artifact URL prefix, and validates the required 64-hex `sha256` digest.
 pub fn verify_manifest_and_extract_artifact(
     raw_manifest_bytes: &[u8],
     signature_text: &str,
     pubkey_b64: &str,
     current_version: &str,
+    newest_seen: Option<&str>,
     platform_key: &str,
     pinned_prefix: &str,
 ) -> Result<(UpdateManifest, UpdateArtifact), UpdaterError> {
@@ -286,6 +262,11 @@ pub fn verify_manifest_and_extract_artifact(
             current: current_version.to_owned(),
             offered: manifest.version,
         });
+    }
+    if let Some(seen) = newest_seen
+        && is_strictly_newer(&manifest.version, seen)?
+    {
+        return Err(UpdaterError::OlderThanSeen(seen.to_owned()));
     }
 
     // 4. Platform entry, pinned HTTPS URL, and mandatory SHA-256 hex digest.
@@ -324,6 +305,7 @@ mod tests {
                 VECTOR_SIG,
                 VECTOR_PUBKEY,
                 "0.1.0",
+                None,
                 "windows-x86_64",
                 PINNED_RELEASE_PREFIX,
             ),
@@ -335,9 +317,53 @@ mod tests {
                 "",
                 VECTOR_PUBKEY,
                 "0.1.0",
+                None,
                 "windows-x86_64",
                 PINNED_RELEASE_PREFIX,
             ),
+            Err(UpdaterError::BadSignature(_))
+        ));
+    }
+
+    /// Signed with a key that was thrown away.
+    const LIST: &str = r#"{"version":"0.5.0","released_at":"2026-12-27T00:00:00Z","notes":"","platforms":{"windows-x86_64":{"url":"https://github.com/MFayizE/downdeck/releases/download/v0.5.0/a-setup.exe","sha256":"abababababababababababababababababababababababababababababababab","size_bytes":1},"windows-x86_64-msi":{"url":"https://github.com/MFayizE/downdeck/releases/download/v0.5.0/a.msi","sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","size_bytes":2}}}"#;
+    const LIST_KEY: &str = "RWTR37R2pXpq2tntBTGvELlmSpgL4F661WWX2NKz3NeQQgQsb2DJJz+V";
+    const LIST_SIG: &str = "untrusted comment: test key\nRUTR37R2pXpq2m7+NRN1Jwljclzp6QLBo7HBF+8yC76Tb19Q8RspwjwjYaBgUNXEtwoBq387SnwTz1aU9QhmuQcJWPSGVW86lwI=\ntrusted comment: timestamp:1798000000\tfile:latest.json\thashed\nOyJwDvTOb/7+D9zLJuGcVTA7SvkLqAR3KdUI0lFgaX5upQ8ajvORyoXbY/+ce5UglVMBqGM0q3LTRS1jKE5TDg==\n";
+
+    #[test]
+    fn a_signed_list_gives_the_file_of_this_installation_and_never_an_older_version() {
+        let ask = |list: &str, current: &str, seen: Option<&str>, platform: &str| {
+            verify_manifest_and_extract_artifact(
+                list.as_bytes(),
+                LIST_SIG,
+                LIST_KEY,
+                current,
+                seen,
+                platform,
+                PINNED_RELEASE_PREFIX,
+            )
+            .map(|(list, file)| (list.version, file.sha256))
+        };
+        let msi = "windows-x86_64-msi";
+        let found = Ok(("0.5.0".to_owned(), "cd".repeat(32)));
+        assert_eq!(ask(LIST, "0.4.0", None, msi), found);
+        assert_eq!(ask(LIST, "0.4.0", Some("0.5.0"), msi), found);
+        // An old list is signed too. Somebody could play it back after a newer one was seen.
+        assert_eq!(
+            ask(LIST, "0.4.0", Some("0.6.0"), msi),
+            Err(UpdaterError::OlderThanSeen("0.6.0".to_owned()))
+        );
+        assert!(matches!(
+            ask(LIST, "0.5.0", None, msi),
+            Err(UpdaterError::DowngradeOrEqual { .. })
+        ));
+        assert_eq!(
+            ask(LIST, "0.4.0", None, "linux-x86_64-rpm"),
+            Err(UpdaterError::MissingPlatform("linux-x86_64-rpm".to_owned()))
+        );
+        let changed = LIST.replace("cdcd", "abcd");
+        assert!(matches!(
+            ask(&changed, "0.4.0", None, msi),
             Err(UpdaterError::BadSignature(_))
         ));
     }
