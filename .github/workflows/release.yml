@@ -95,14 +95,10 @@ jobs:
           tool: cargo-audit
 
       - name: Run cargo audit (root & desktop lockfiles)
-        # Only the 3 Architect-approved Linux-only transitive `unmaintained` notices are ignored.
-        # review by 2027-03-19 (see docs/design/phase-2-supply-chain-audit.md, finding F4)
+        # No exceptions: see docs/design/phase-2-supply-chain-audit.md, finding F4.
         run: |
           cargo audit --deny warnings
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings \
-            --ignore RUSTSEC-2026-0370 \
-            --ignore RUSTSEC-2026-0371 \
-            --ignore RUSTSEC-2026-0372
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings
 
       - name: Assert zero ring/reqwest/openssl/openssl-sys/native-tls across all 6 Tier-1 targets (root & desktop)
         run: |

@@ -2,6 +2,14 @@
 # GUI/WebView crate tree never enters the root Cargo.lock or the root deny.toml.
 [workspace]
 resolver = "3"
+exclude = ["vendor"]
+
+# The versions on crates.io need zbus 5, which has RUSTSEC-2026-0724 and gets no correction. These are the
+# same versions with zbus 6 (vendor/README.md). They go when Tauri publishes its own.
+[patch.crates-io]
+tauri-plugin-notification = { path = "vendor/tauri-plugin-notification" }
+tauri-plugin-opener = { path = "vendor/tauri-plugin-opener" }
+tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance" }
 
 [package]
 name = "downdeck-desktop"
