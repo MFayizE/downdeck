@@ -4803,13 +4803,40 @@ fn compute_sample_block0_hash(sample: &[u8], total_bytes: Option<u64>) -> [u8; 3
     }
 }
 
+/// The last part of the path as a person reads it: `My%20film.mp4` is `My film.mp4`. It can hold
+/// separators after that, so it goes through `sanitize_filename` like every other name.
 fn filename_from_url(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     let seg = parsed.path_segments()?.next_back()?;
     if seg.is_empty() {
-        None
-    } else {
-        Some(seg.to_owned())
+        return None;
+    }
+    Some(dm_net::headers::percent_decode_utf8(seg).unwrap_or_else(|| seg.to_owned()))
+}
+
+#[cfg(test)]
+mod url_name_tests {
+    use super::filename_from_url;
+
+    #[test]
+    fn a_name_from_a_link_is_readable_and_stays_a_name() {
+        let name = |path: &str| {
+            let name = filename_from_url(&format!("https://example.com/{path}"));
+            name.map(|name| dm_core::sanitize_filename(&name))
+        };
+        for (path, expected) in [
+            ("a/My%20film.mp4?x=%20", "My film.mp4"),
+            ("Gr%C3%BC%C3%9Fe.txt", "Gr\u{fc}\u{df}e.txt"),
+            // Neither UTF-8 nor an escape: as it is.
+            ("caf%E9.txt", "caf%E9.txt"),
+            ("100%.txt", "100%.txt"),
+            // No way into another folder.
+            ("..%2F..%2Fevil.exe", "evil.exe"),
+            ("..%5C..%5Cevil.exe", "evil.exe"),
+        ] {
+            assert_eq!(name(path).as_deref(), Some(expected), "{path}");
+        }
+        assert_eq!(name("folder/"), None);
     }
 }
 
