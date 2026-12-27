@@ -4617,6 +4617,7 @@ pub async fn inspect_stream_impl(
             referrer_url: None,
             headers,
             allow_private_network,
+            cookies: Vec::new(),
         };
         return with_client(sup, |c| async move { c.inspect_media(&request).await })
             .await
@@ -4653,6 +4654,8 @@ pub async fn enqueue_stream_impl(
             source_title: video.title.as_deref().map(display_text),
             tags: Vec::new(),
             start_paused: args.start_paused.unwrap_or(false),
+            cookies: Vec::new(),
+            needs_login: false,
         };
         return with_client(sup, |c| async move { c.enqueue_media(&request).await })
             .await

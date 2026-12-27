@@ -323,8 +323,8 @@
     <div class="about">
       <h2>Sites that need your login</h2>
       <p class="hint">
-        Downdeck uses the login cookies of this browser for these sites. They are read only when a download starts, go
-        only to Downdeck on this computer, and are not stored on disk. Permission: {cookies ? "granted" : "not granted"}.
+        Downdeck uses the login cookies of this browser for these sites. They are read only for a download and for a
+        video that you want to save, go only to Downdeck on this computer, and are not stored in its list. Permission: {cookies ? "granted" : "not granted"}.
       </p>
     </div>
     <div class="stack">

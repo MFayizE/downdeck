@@ -1,13 +1,16 @@
 //! Part A of M7.3: cancelling a `yt-dlp` job ends the program and everything it started, and
 //! removes its private folder. What `yt-dlp` says about a page and about its file reaches the user.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use dm_ipc::IpcError;
 use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
+use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
     CancelRequest, DownloadState, MediaEnqueueRequest, MediaInspectRequest, RelinkRequest,
-    ResumeRequest,
+    ResumeRequest, SiteCookie,
 };
 
 use crate::support::{Bed, Faults, Server};
@@ -142,6 +145,193 @@ async fn assert_stopped(bed: &Bed, beat: &Path) {
     assert_eq!(beats(beat), written, "a process of the job still runs");
 }
 
+/// A stand-in that does nothing without a file of cookies, and shows it otherwise.
+fn approve_members_only(bed: &Bed, saved: &Path) {
+    let file = |name: &str| bed.root.path().join(name).display().to_string();
+    let (page, seen, report) = (file("page.json"), file("seen.txt"), file("report.txt"));
+    let saved = saved.display();
+    let refusal = "ERROR: [site] 1: Sign in to see this. Use --cookies-from-browser or --cookies";
+    let script = if cfg!(windows) {
+        format!(
+            "@echo off\r\n\
+             set look=\r\n\
+             :next\r\n\
+             if \"%~1\"==\"\" goto refuse\r\n\
+             if \"%~1\"==\"--dump-single-json\" set look=1\r\n\
+             if \"%~1\"==\"--cookies\" goto show\r\n\
+             shift\r\n\
+             goto next\r\n\
+             :refuse\r\n\
+             echo {refusal} 1>&2\r\n\
+             exit /b 1\r\n\
+             :show\r\n\
+             copy /b /y \"%~2\" \"{seen}\" >nul\r\n\
+             if defined look (type \"{page}\" & exit /b 0)\r\n\
+             copy /b /y \"{seen}\" \"{saved}\" >nul\r\n\
+             type \"{report}\"\r\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\n\
+             look=; cookies=\n\
+             while [ $# -gt 0 ]; do\n\
+               [ \"$1\" = --dump-single-json ] && look=1\n\
+               [ \"$1\" = --cookies ] && cookies=$2\n\
+               shift\n\
+             done\n\
+             [ -n \"$cookies\" ] || {{ echo '{refusal}' >&2; exit 1; }}\n\
+             cp \"$cookies\" \"{seen}\"\n\
+             [ -n \"$look\" ] && exec cat \"{page}\"\n\
+             cp \"{seen}\" \"{saved}\"\n\
+             cat \"{report}\"\n"
+        )
+    };
+    approve_script(bed, &script);
+}
+
+const SECRET: &str = "s3cret-of-the-user";
+
+fn login_at(domain: &str) -> Vec<SiteCookie> {
+    vec![SiteCookie {
+        domain: domain.to_owned(),
+        host_only: false,
+        path: "/".to_owned(),
+        secure: false,
+        expires: None,
+        name: "sid".to_owned(),
+        value: SECRET.to_owned().into(),
+    }]
+}
+
+/// A site that shows its film only to a person who is signed in.
+async fn members_site() -> Bed {
+    let bed = Bed::new().await;
+    let saved = bed.files().join("film.mp4");
+    std::fs::create_dir_all(bed.files()).unwrap();
+    approve_members_only(&bed, &saved);
+    std::fs::write(
+        bed.root.path().join("page.json"),
+        r#"{"title":"Film","formats":[{"format_id":"1","ext":"mp4","height":720,"vcodec":"h264","acodec":"aac"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        bed.root.path().join("report.txt"),
+        format!(
+            "downdeck-saved:{}\n",
+            serde_json::to_string(&saved).unwrap()
+        ),
+    )
+    .unwrap();
+    bed
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_for_members_asks_for_the_login() {
+    let bed = members_site().await;
+    let server = Server::start(100, Faults::default()).await;
+    let mut look = MediaInspectRequest {
+        url: server.url("watch"),
+        referrer_url: None,
+        headers: BTreeMap::new(),
+        allow_private_network: true,
+        cookies: Vec::new(),
+    };
+    let Err(IpcError::Api {
+        status,
+        code,
+        message,
+        ..
+    }) = bed.client.inspect_media(&look).await
+    else {
+        panic!("the site asks for a login");
+    };
+    assert_eq!((status, code), (403, ErrorCode::Unauthorized));
+    assert!(
+        message.contains("needs your login") && !message.contains("--"),
+        "{message}"
+    );
+    look.cookies = login_at("other.example");
+    assert!(
+        bed.client.inspect_media(&look).await.is_err(),
+        "another site"
+    );
+    look.cookies = login_at("127.0.0.1");
+    let found = bed.client.inspect_media(&look).await.expect("signed in");
+    assert_eq!(found.title.as_deref(), Some("Film"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_reaches_yt_dlp_and_is_never_stored() {
+    let bed = members_site().await;
+    let server = Server::start(100, Faults::default()).await;
+    let request = MediaEnqueueRequest {
+        url: server.url("watch"),
+        dest_dir: Some(bed.files().to_string_lossy().into_owned()),
+        filename: None,
+        format_selector: None,
+        allow_playlist: false,
+        embed_subtitles: false,
+        embed_chapters: false,
+        embed_thumbnail: false,
+        allow_private_network: true,
+        source_title: Some("Film".to_owned()),
+        tags: Vec::new(),
+        start_paused: true,
+        cookies: login_at("127.0.0.1"),
+        needs_login: false,
+    };
+    let id = bed.client.enqueue_media(&request).await.expect("video").id;
+    bed.client
+        .resume(&id, ResumeRequest::default())
+        .await
+        .expect("start");
+    bed.until(&id, DownloadState::Completed, SOON).await;
+    let seen = std::fs::read_to_string(bed.root.path().join("seen.txt")).unwrap();
+    assert!(
+        seen.contains(&format!("127.0.0.1\tTRUE\t/\tFALSE\t0\tsid\t{SECRET}")),
+        "{seen}"
+    );
+    // The file for `yt-dlp` went with its folder, and the database never had the login.
+    assert_eq!(private_folders(&bed), Vec::<PathBuf>::new());
+    let mut looked_at = 0;
+    for file in files_below(&bed.root.path().join("portable")) {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        looked_at += usize::from(!bytes.is_empty());
+        let has = bytes
+            .windows(SECRET.len())
+            .any(|part| part == SECRET.as_bytes());
+        assert!(!has, "{}", file.display());
+    }
+    assert!(looked_at > 0);
+
+    // The login is gone now, so the same video needs a new start from the browser.
+    let again = bed
+        .client
+        .resume(
+            &id,
+            ResumeRequest {
+                restart_from_zero: true,
+                ..ResumeRequest::default()
+            },
+        )
+        .await;
+    let refused = again.expect_err("no login").to_string();
+    assert!(refused.contains("needs your login"), "{refused}");
+}
+
+fn files_below(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_below(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
     let bed = Bed::new().await;
@@ -160,6 +350,8 @@ async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
         source_title: None,
         tags: Vec::new(),
         start_paused: false,
+        cookies: Vec::new(),
+        needs_login: false,
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     started(&bed, &beat).await;
@@ -207,8 +399,9 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
     let inspect = MediaInspectRequest {
         url: url.clone(),
         referrer_url: None,
-        headers: std::collections::BTreeMap::new(),
+        headers: BTreeMap::new(),
         allow_private_network: true,
+        cookies: Vec::new(),
     };
     let found = bed.client.inspect_media(&inspect).await.expect("inspect");
     assert_eq!(found.kind, "media");
@@ -235,6 +428,8 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
         source_title: None,
         tags: Vec::new(),
         start_paused: false,
+        cookies: Vec::new(),
+        needs_login: false,
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     bed.until(&id, DownloadState::Completed, SOON).await;
@@ -331,6 +526,8 @@ async fn a_video_goes_where_the_user_says_while_it_loads() {
             source_title: Some("Mr. Real title/ 1".to_owned()),
             tags: vec!["browser:chrome".to_owned()],
             start_paused: false,
+            cookies: Vec::new(),
+            needs_login: false,
         };
         let id = bed.client.enqueue_media(&request).await.expect("media").id;
         let shown = bed.detail(&id).await;

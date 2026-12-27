@@ -18,7 +18,7 @@ use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, ListFilter,
     MediaEnqueueRequest, MediaInspectRequest, MediaInspectResponse, RefreshRequest,
-    RefreshResponse, RefreshVerificationMethod, SettingsView, StreamEnqueueRequest,
+    RefreshResponse, RefreshVerificationMethod, SettingsView, SiteCookie, StreamEnqueueRequest,
     StreamInspectRequest, StreamInspectResponse, StreamKind,
 };
 use serde::Deserialize;
@@ -35,7 +35,7 @@ use crate::protocol::{
     InspectMediaOk, InspectMediaOptionOut, InspectStreamOk, ListAttentionOk, Match, MediaItem,
     NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
     StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent, VerifiedBy, parse_request,
-    to_frame_bytes, validate_inspect_stream, validate_refresh,
+    to_frame_bytes, validate_inspect_stream, validate_page, validate_refresh,
 };
 use crate::sanitize;
 
@@ -615,7 +615,9 @@ impl SessionState {
                 };
                 self.handle_enqueue_stream(rid, &item).await
             }
-            Request::InspectMedia { rid, url, .. } => self.handle_inspect_media(rid, &url).await,
+            Request::InspectMedia {
+                rid, url, cookies, ..
+            } => self.handle_inspect_media(rid, &url, cookies).await,
             Request::EnqueueMedia {
                 rid,
                 url,
@@ -627,6 +629,7 @@ impl SessionState {
                 embed_subtitles,
                 embed_chapters,
                 embed_thumbnail,
+                cookies,
                 ..
             } => {
                 let item = MediaItem {
@@ -641,6 +644,7 @@ impl SessionState {
                         chapters: embed_chapters,
                         thumbnail: embed_thumbnail,
                     },
+                    cookies,
                 };
                 self.handle_enqueue_media(rid, &item).await
             }
@@ -1143,8 +1147,13 @@ impl SessionState {
         }
     }
 
-    async fn handle_inspect_media(&self, rid: u32, raw_url: &str) -> Result<(), FrameError> {
-        let url = match sanitize::validate_url(raw_url).map_err(ErrorCode::from_sanitize) {
+    async fn handle_inspect_media(
+        &self,
+        rid: u32,
+        raw_url: &str,
+        cookies: Vec<SiteCookie>,
+    ) -> Result<(), FrameError> {
+        let url = match validate_page(raw_url, &cookies) {
             Ok(u) => u,
             Err(code) => return self.send_err(Some(rid), code).await,
         };
@@ -1153,6 +1162,7 @@ impl SessionState {
             referrer_url: None,
             headers: BTreeMap::new(),
             allow_private_network: false,
+            cookies,
         };
         match self.api.inspect_media(&req).await {
             Ok(resp) => self.send_json(&media_reply(rid, resp)).await,
@@ -1191,6 +1201,8 @@ impl SessionState {
                 vec![self.client_tag().to_owned()]
             },
             start_paused: false,
+            cookies: valid.cookies,
+            needs_login: false,
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {
@@ -2105,11 +2117,22 @@ mod tests {
             })
         }
 
+        /// Shows the video only to people who are signed in.
         fn inspect_media(
             &self,
-            _req: &MediaInspectRequest,
+            req: &MediaInspectRequest,
         ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
-            Box::pin(async move { Ok(MediaInspectResponse::default()) })
+            let answer = if req.cookies.is_empty() {
+                Err(IpcError::Api {
+                    status: 403,
+                    code: DaemonErrCode::Unauthorized,
+                    message: "sign in".to_owned(),
+                    retryable: false,
+                })
+            } else {
+                Ok(MediaInspectResponse::default())
+            };
+            Box::pin(async move { answer })
         }
 
         fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
@@ -2265,6 +2288,38 @@ mod tests {
         // Neither a private address nor a name that is a template.
         assert!(!sent[0].allow_private_network);
         assert_eq!(sent[0].filename.as_deref(), Some("_HOME 100_(title)s.mp4"));
+    }
+
+    #[tokio::test]
+    async fn a_login_goes_only_to_its_own_site() {
+        let api = Arc::new(MockDaemon::new());
+        let ask = |op: &str, url: &str, domain: &str| {
+            format!(
+                r#"{{"v":1,"rid":1,"op":"{op}","url":"{url}","cookies":[{{"domain":"{domain}","path":"/","secure":true,"name":"sid","value":"s3cret"}}]}}"#
+            )
+        };
+        let page = "https://www.example.com/watch?v=1";
+        let frames = [
+            r#"{"v":1,"rid":1,"op":"inspect_media","url":"https://www.example.com/"}"#.to_owned(),
+            ask("inspect_media", page, ".example.com"),
+            ask("enqueue_media", page, ".example.com"),
+            ask("enqueue_media", page, "bank.example"),
+            ask("inspect_media", page, "com"),
+            ask("enqueue_media", page, r"example.com\n.bank.example"),
+        ];
+        let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
+        let (_, out) = run_frames(Arc::clone(&api), &frames).await;
+        // The extension offers the login of the user after this answer.
+        assert_eq!(out[0]["error"]["http"], 403, "{}", out[0]);
+        assert_eq!(out[0]["error"]["daemon_code"], "Unauthorized");
+        assert_eq!((&out[1]["ok"], &out[2]["ok"]), (&json!(true), &json!(true)));
+        for refused in &out[3..] {
+            assert_eq!(refused["error"]["code"], "header_rejected", "{refused}");
+        }
+        let sent = api.media.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].cookies[0].value.expose_secret(), "s3cret");
+        assert!(!format!("{sent:?}").contains("s3cret"));
     }
 
     #[test]

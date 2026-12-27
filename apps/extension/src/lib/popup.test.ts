@@ -245,6 +245,27 @@ describe("Popup accessibility & controls", () => {
     await waitFor(() => expect(screen.getByRole(role, { name })).toHaveProperty("disabled", false));
   });
 
+  it.each(["Trust files.example.com", "Dismiss"])("closes the window that only asks for a login: %s", async (name) => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    location.hash = "#login=7";
+    try {
+      render(PopupApp);
+      expect(await screen.findByText(/click on the button of the video again/)).toBeTruthy();
+      requestPermission.mockResolvedValueOnce(false);
+      if (name !== "Dismiss") {
+        await fireEvent.click(screen.getByRole("button", { name }));
+        await screen.findByText("Without the permission, Downdeck cannot use your login.");
+        expect(close).not.toHaveBeenCalled();
+      }
+      await fireEvent.click(screen.getByRole("button", { name }));
+      await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    } finally {
+      requestPermission.mockReset().mockResolvedValue(true);
+      location.hash = "";
+      close.mockRestore();
+    }
+  });
+
   it("says that a link from the menu was not added", async () => {
     sendMessage.mockImplementation(async () => ({
       ...mockSnapshot,

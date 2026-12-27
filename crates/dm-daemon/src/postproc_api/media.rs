@@ -11,7 +11,8 @@ use dm_postproc::media::manifest::{
 use dm_postproc::media::probe::{MediaProbeResult, probe_ytdlp_formats};
 use dm_postproc::media::runner::RunnerError;
 use dm_protocol::ErrorCode;
-use dm_protocol::v1::{MediaInspectRequest, MediaInspectResponse, MediaVariantDto};
+use dm_protocol::v1::{MediaInspectRequest, MediaInspectResponse, MediaVariantDto, SiteCookie};
+use http::StatusCode;
 use tokio_util::sync::CancellationToken;
 
 use super::DaemonPostProc;
@@ -30,6 +31,9 @@ impl DaemonPostProc {
         req: MediaInspectRequest,
         cancel: CancellationToken,
     ) -> Result<MediaInspectResponse, ApiError> {
+        let mut req = req;
+        check_login(&req.url, &req.cookies)?;
+        let cookies = std::mem::take(&mut req.cookies);
         let work = async {
             let url = req.url.clone();
             let guard = self
@@ -43,7 +47,7 @@ impl DaemonPostProc {
             }
             let _turn = self.probes.acquire().await;
             let proxy = Some(guard.url());
-            probe_ytdlp_formats(&self.processor.sidecars, &url, proxy, cancel)
+            probe_ytdlp_formats(&self.processor.sidecars, &url, proxy, cookies, cancel)
                 .await
                 .map(page_reply)
                 .map_err(|error| probe_error(&error))
@@ -104,6 +108,25 @@ impl DaemonPostProc {
             .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
         Ok(Some(found).filter(|m| !matches!(m.kind, ManifestKind::Unknown)))
     }
+}
+
+/// A login goes only to the site that the user agreed to, and only this computer has one.
+pub(crate) fn check_login(raw_url: &str, cookies: &[SiteCookie]) -> Result<(), ApiError> {
+    if cookies.is_empty() {
+        return Ok(());
+    }
+    let url = url::Url::parse(raw_url).ok();
+    let host = url
+        .as_ref()
+        .and_then(url::Url::host_str)
+        .unwrap_or_default();
+    if dm_ipc::caller::is_remote() || !SiteCookie::all_belong_to(host, cookies) {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "these cookies do not belong to this address",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the address ends like that of a manifest.
@@ -185,6 +208,13 @@ fn probe_error(error: &RunnerError) -> ApiError {
     match error {
         RunnerError::Sidecar(_) => ApiError::conflict(ErrorCode::Conflict, message),
         RunnerError::InvalidUrl(_) => ApiError::bad_request(ErrorCode::InvalidUrl, message),
+        // Not 401, which stands for a wrong token of the caller.
+        RunnerError::LoginNeeded(_) => ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Unauthorized,
+            message,
+            false,
+        ),
         _ => ApiError::bad_request(ErrorCode::InternalError, message),
     }
 }

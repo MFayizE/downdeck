@@ -4,8 +4,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dm_protocol::v1::SiteCookie;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use tokio_util::sync::CancellationToken;
@@ -52,19 +54,21 @@ pub async fn probe_ytdlp_formats(
     sidecars: &SidecarManager,
     url: &str,
     proxy: Option<String>,
+    cookies: Vec<SiteCookie>,
     cancel: CancellationToken,
 ) -> Result<MediaProbeResult, RunnerError> {
     let url = url.to_owned();
-    let command = move |manager: &SidecarManager| {
+    let command = move |manager: &SidecarManager, cookies_file: Option<PathBuf>| {
         let ytdlp = manager.verify_before_exec(SidecarKind::YtDlp)?;
         let runtime = manager
             .verify_js_runtime()?
             .map(|runtime| JsRuntime::from_verified(&runtime))
             .transpose()?;
-        let args = build_ytdlp_probe_args(&url, runtime.as_ref(), proxy.as_deref())?;
+        let (runtime, proxy) = (runtime.as_ref(), proxy.as_deref());
+        let args = build_ytdlp_probe_args(&url, runtime, proxy, cookies_file.as_deref())?;
         Ok((ytdlp.exe_path, args))
     };
-    let json = run_in_private_folder(sidecars, &cancel, command, read_description)
+    let json = run_in_private_folder(sidecars, cookies, &cancel, command, read_description)
         .await?
         .ok_or_else(|| unreadable("it has no end"))??;
     let manager = sidecars.clone();
@@ -98,6 +102,7 @@ pub fn build_ytdlp_probe_args(
     url: &str,
     js_runtime: Option<&JsRuntime>,
     proxy: Option<&str>,
+    cookies_file: Option<&Path>,
 ) -> Result<Vec<OsString>, RunnerError> {
     validate_http_url(url)?;
     let mut args: Vec<OsString> = ["--no-config", "--no-exec"]
@@ -114,6 +119,9 @@ pub fn build_ytdlp_probe_args(
     args.push("--no-remote-components".into());
     if let Some(proxy) = proxy {
         args.extend(["--proxy", proxy].map(OsString::from));
+    }
+    if let Some(cookies) = cookies_file {
+        args.extend(["--cookies".into(), cookies.into()]);
     }
     args.extend(["--", url].map(OsString::from));
     Ok(args)
@@ -614,12 +622,15 @@ mod tests {
 
     #[test]
     fn the_address_can_not_become_an_option() {
-        let args =
-            build_ytdlp_probe_args("https://e.test/-x?a=--exec", None, None).expect("arguments");
+        let args = build_ytdlp_probe_args("https://e.test/-x?a=--exec", None, None, None)
+            .expect("arguments");
         assert_eq!(args[args.len() - 2..], ["--", "https://e.test/-x?a=--exec"]);
         assert!(args.windows(2).any(|w| w == ["--playlist-items", "1"]));
         for bad in ["--exec=x", "file:///etc/passwd", "", "https://e.test/\n"] {
-            assert!(build_ytdlp_probe_args(bad, None, None).is_err(), "{bad:?}");
+            assert!(
+                build_ytdlp_probe_args(bad, None, None, None).is_err(),
+                "{bad:?}"
+            );
         }
     }
 }

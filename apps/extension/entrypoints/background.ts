@@ -4,7 +4,7 @@ import { NOT_DONE } from "../src/lib/ask";
 import { badgeTitle, computeBadge, type BadgeMark } from "../src/lib/badge";
 import { classify, parseHttpUrl, parseMagnet } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
-import { readConsentedHeaders } from "../src/lib/credentials";
+import { readConsentedHeaders, readSiteLogin, type CredentialApi } from "../src/lib/credentials";
 import { TOO_OLD_FOR_MAGNETS } from "../src/lib/failure";
 import { reloadIfOutdated } from "../src/lib/freshCode";
 import { executeHandoff } from "../src/lib/handoff";
@@ -633,11 +633,16 @@ function openStreamPicker(tab?: { id?: number }): void {
   void opened.catch(async () => {
     await browser.storage.session.remove(OPEN_PICKER_KEY).catch(() => {});
     const tabId = tab?.id ?? (await activeTabId());
-    const url = `${browser.runtime.getURL("/popup.html")}#picker=${tabId}`;
-    await browser.windows
-      .create({ url, type: "popup", width: 380, height: 560 })
-      .catch(() => browser.tabs.create({ url }).catch(() => {}));
+    await openWindow(`picker=${tabId}`);
   });
+}
+
+/** Opens the page of the popup in a small window. */
+async function openWindow(hash: string): Promise<void> {
+  const url = `${browser.runtime.getURL("/popup.html")}#${hash}`;
+  await browser.windows
+    .create({ url, type: "popup", width: 380, height: 560 })
+    .catch(() => browser.tabs.create({ url }).catch(() => {}));
 }
 
 /** Headers for a stream: only what the user's trusted-site rules already allow. */
@@ -770,6 +775,18 @@ const videoDeps: VideoDeps = {
   addStream,
   tabTitle,
   request: (op, payload) => requestStarting(op, payload, STREAM_REQUEST_TIMEOUT_MS),
+  login: async (page, tabId) =>
+    await readSiteLogin(page, tabId, await loadSettings(), {
+      ...cookieStores,
+      hasCookiesPermission: (host) => browser.permissions.contains({ permissions: ["cookies"], origins: [`*://${host}/*`] }),
+      isPrivateTab: async (id) => (await browser.tabs.get(id)).incognito,
+      getCookies: (details) => browser.cookies.getAll(details),
+    }),
+  askForLogin: async (host, tabId) => {
+    await browser.storage.session.set({ [PENDING_TRUST_KEY]: host });
+    // Not the popup of the toolbar: the question of the browser could close it.
+    await openWindow(`login=${tabId}`);
+  },
   inspectStream,
   sendStream: (tabId, stream, { variantId, audioId }) => sendStream(tabId, stream, { variantId, audioId }),
   report: async (sent) => {
@@ -787,6 +804,24 @@ async function loadArmedRefresh(): Promise<ArmedRefreshState | null> {
     return null;
   }
 }
+
+const cookieStores: Pick<CredentialApi, "getAllCookieStores" | "getTabCookieStoreId"> = {
+  getAllCookieStores: async () => {
+    const stores = await browser.cookies.getAllCookieStores();
+    return stores.map((s) => ({ id: s.id, tabIds: s.tabIds }));
+  },
+  getTabCookieStoreId: async (tid) => {
+    try {
+      const tabsApi = browser.tabs as
+        | { get?: (id: number) => Promise<{ cookieStoreId?: string }> }
+        | undefined;
+      const tab = await tabsApi?.get?.(tid);
+      return tab?.cookieStoreId;
+    } catch {
+      return undefined;
+    }
+  },
+};
 
 async function readHeadersHelper(
   effUrl: string,
@@ -809,21 +844,7 @@ async function readHeadersHelper(
         const out = await browser.cookies.getAll(details);
         return out.map((c) => ({ name: c.name, value: c.value }));
       },
-      getAllCookieStores: async () => {
-        const stores = await browser.cookies.getAllCookieStores();
-        return stores.map((s) => ({ id: s.id, tabIds: s.tabIds }));
-      },
-      getTabCookieStoreId: async (tid) => {
-        try {
-          const tabsApi = browser.tabs as
-            | { get?: (id: number) => Promise<{ cookieStoreId?: string }> }
-            | undefined;
-          const tab = await tabsApi?.get?.(tid);
-          return tab?.cookieStoreId;
-        } catch {
-          return undefined;
-        }
-      },
+      ...cookieStores,
     },
     forceConsent,
   );

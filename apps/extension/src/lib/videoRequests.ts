@@ -1,4 +1,5 @@
 import { parseHttpUrl } from "./classify";
+import type { SiteLogin } from "./credentials";
 import type { NativeReply } from "./nativePort";
 import { isVideoButtonMuted } from "./settings";
 import { cleanTitle, STREAM_FAILURE_TEXT, streamFailure, type StreamFailure } from "./streamPicker";
@@ -37,6 +38,10 @@ export interface VideoDeps {
   tabTitle(tabId: number): Promise<string | undefined>;
   /** Starts Downdeck if it does not run, within the limits for things that a page can cause. */
   request(op: string, payload: Record<string, unknown>): Promise<NativeReply>;
+  /** The login of the person at the site of a page, if Downdeck may use it. */
+  login(page: URL, tabId: number): Promise<SiteLogin>;
+  /** Asks the person, outside of the page, whether Downdeck may use the login for this site. */
+  askForLogin(host: string, tabId: number): Promise<void>;
   inspectStream(tabId: number, url: string): Promise<InspectResult>;
   sendStream(tabId: number, stream: DetectedStream, pick: Pick<VideoPick, "variantId" | "audioId">): Promise<SendResult>;
   /** Shows a new download in the popup and at the icon, or that it did not work. */
@@ -72,11 +77,17 @@ export async function answerVideo(
   const offer = allowed ? offerVideo(src, streams, pageUrl) : null;
 
   if (type === "video_offer") return { offer: offer?.kind ?? null };
+  if (type === "video_login") {
+    const page = parseHttpUrl(pageUrl ?? "");
+    if (!offer || !page) return { ok: false };
+    await deps.askForLogin(page.hostname.toLowerCase(), tabId);
+    return { ok: true };
+  }
   if (type === "video_qualities") {
     if (!offer) return noRows("refused");
     const list =
       offer.kind === "media"
-        ? await listMedia(offer.url, deps)
+        ? await listMedia(offer.url, tabId, deps)
         : offer.kind === "file"
           ? fileRows([offer.stream ?? describeVideo(tabId, offer.url, pageUrl)])
           : await listStreams(src, streams, asker, pageUrl, deps);
@@ -109,16 +120,34 @@ function answer(sent: SendResult): { ok: boolean; text: string } {
 const titles = new Map<string, string>();
 const MAX_TITLES = 20;
 
-/** The formats that yt-dlp finds in the page. */
-async function listMedia(page: URL, deps: VideoDeps): Promise<VideoRows> {
+/** Asks for a page that yt-dlp reads, with the login of the person where Downdeck may use it. */
+async function requestPage(op: string, page: URL, tabId: number, payload: Record<string, unknown>, deps: VideoDeps): Promise<NativeReply> {
+  const { use, cookies } = await deps.login(page, tabId);
   try {
-    const list = mediaRows(await deps.request("inspect_media", { url: page.href }));
+    return await deps.request(op, { url: page.href, ...payload, ...(cookies.length > 0 ? { cookies } : {}) });
+  } catch (err) {
+    if (streamFailure(err) !== "login_needed" || use === "off") throw err;
+    throw new LoginError(use === "on" ? "login_refused" : "login_private");
+  }
+}
+
+class LoginError extends Error {
+  constructor(readonly why: StreamFailure) {
+    super(why);
+  }
+}
+const pageFailure = (err: unknown): StreamFailure => (err instanceof LoginError ? err.why : streamFailure(err));
+
+/** The formats that yt-dlp finds in the page. */
+async function listMedia(page: URL, tabId: number, deps: VideoDeps): Promise<VideoRows> {
+  try {
+    const list = mediaRows(await requestPage("inspect_media", page, tabId, {}, deps));
     titles.delete(page.href);
     if (list.title) titles.set(page.href, list.title);
     if (titles.size > MAX_TITLES) titles.delete([...titles.keys()][0] ?? "");
     return list;
   } catch (err) {
-    const why = streamFailure(err);
+    const why = pageFailure(err);
     return { ...noRows(why), best: why === "failed" || why === "no_answer" };
   }
 }
@@ -143,7 +172,7 @@ async function listStreams(
   const { found, why } = await findMaster(playlists.slice(0, MAX_LOOKS), tabId, deps);
   if (found) return streamRows(found.stream.url, found.info);
   const page = parseHttpUrl(pageUrl ?? "");
-  return FINAL.includes(why) || !page ? noRows(why) : await listMedia(page, deps);
+  return FINAL.includes(why) || !page ? noRows(why) : await listMedia(page, tabId, deps);
 }
 
 interface Look {
@@ -189,14 +218,14 @@ async function findMaster(
 async function sendMedia(page: URL, tabId: number, pick: VideoPick & VideoExtras, deps: VideoDeps): Promise<SendResult> {
   try {
     const title = cleanTitle(titles.get(page.href) ?? (await deps.tabTitle(tabId)));
-    const { id } = await deps.request("enqueue_media", {
-      url: page.href,
+    const wish = {
       ...(title ? { source_title: title } : {}),
       ...(pick.formatSelector ? { format_selector: pick.formatSelector } : {}),
       ...(pick.embedSubtitles ? { embed_subtitles: true } : {}),
       ...(pick.embedThumbnail ? { embed_thumbnail: true } : {}),
       ...(pick.allowPlaylist ? { allow_playlist: true } : {}),
-    });
+    };
+    const { id } = await requestPage("enqueue_media", page, tabId, wish, deps);
     if (typeof id === "string") {
       await deps.report({ id, filename: title ?? page.hostname });
       return { ok: true, id };
@@ -205,6 +234,6 @@ async function sendMedia(page: URL, tabId: number, pick: VideoPick & VideoExtras
     return { ok: false, error: "failed" };
   } catch (err) {
     await deps.report(null);
-    return { ok: false, error: streamFailure(err) };
+    return { ok: false, error: pageFailure(err) };
   }
 }

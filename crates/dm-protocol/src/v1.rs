@@ -1164,6 +1164,68 @@ pub struct MediaInspectRequest {
     pub headers: BTreeMap<String, Redacted<String>>,
     #[serde(default)]
     pub allow_private_network: bool,
+    /// The login of the user at the site of `url`, for `yt-dlp` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cookies: Vec<SiteCookie>,
+}
+
+/// A cookie of the browser that the user agreed to hand over for one site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCookie {
+    pub domain: String,
+    /// Only for `domain` itself and not for what is below it.
+    #[serde(default)]
+    pub host_only: bool,
+    pub path: String,
+    #[serde(default)]
+    pub secure: bool,
+    /// Unix time in seconds. `None`: until the browser is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    pub name: String,
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub value: Redacted<String>,
+}
+
+impl SiteCookie {
+    const MAX_COUNT: usize = 300;
+    const MAX_BYTES: usize = 64 * 1024;
+
+    /// Whether a browser would send all of them to `host`. No other site is a part of the consent.
+    #[must_use]
+    pub fn all_belong_to(host: &str, cookies: &[Self]) -> bool {
+        let bytes = |cookie: &Self| {
+            [&cookie.domain, &cookie.path, &cookie.name]
+                .map(String::len)
+                .iter()
+                .sum::<usize>()
+                + cookie.value.expose_secret().len()
+        };
+        cookies.len() <= Self::MAX_COUNT
+            && cookies.iter().map(bytes).sum::<usize>() <= Self::MAX_BYTES
+            && cookies.iter().all(|cookie| cookie.belongs_to(host))
+    }
+
+    fn belongs_to(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        let domain = self.domain.trim_start_matches('.').to_ascii_lowercase();
+        // A domain without a dot, such as `com`, holds the sites of many owners.
+        let is_below = !self.host_only
+            && domain.contains('.')
+            && host
+                .strip_suffix(&domain)
+                .is_some_and(|rest| rest.ends_with('.'));
+        let fields = [
+            &self.domain,
+            &self.path,
+            &self.name,
+            self.value.expose_secret(),
+        ];
+        !domain.is_empty()
+            && (host == domain || is_below)
+            && !fields.iter().any(|text| text.chars().any(char::is_control))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1237,6 +1299,12 @@ pub struct MediaEnqueueRequest {
     /// Create the download `Paused`; `yt-dlp` starts when it is resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start_paused: bool,
+    /// The login of the user at the site of `url`. The daemon keeps it only in its memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cookies: Vec<SiteCookie>,
+    /// Set by the daemon in the request that it stores: there were cookies, which are not stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_login: bool,
 }
 
 /// `POST /v1/streams/inspect`: what a stream offers to the native engine.
@@ -2047,6 +2115,48 @@ mod tests {
     fn resume_request_defaults_restart_from_zero_false() {
         let decoded: ResumeRequest = serde_json::from_str("{}").expect("decode default resume");
         assert!(!decoded.restart_from_zero);
+    }
+
+    #[test]
+    fn cookies_are_the_ones_that_a_browser_sends_to_the_site() {
+        let cookie = |domain: &str, host_only: bool| SiteCookie {
+            domain: domain.to_owned(),
+            host_only,
+            path: "/".to_owned(),
+            secure: true,
+            expires: None,
+            name: "sid".to_owned(),
+            value: "v".to_owned().into(),
+        };
+        let fits = |host: &str, domain: &str, host_only: bool| {
+            SiteCookie::all_belong_to(host, &[cookie(domain, host_only)])
+        };
+        assert!(fits("www.example.com", ".example.com", false));
+        assert!(fits("WWW.example.com", "www.Example.com", true));
+        assert!(fits("127.0.0.1", "127.0.0.1", true) && fits("localhost", "localhost", true));
+        for (host, domain, host_only) in [
+            ("www.example.com", "example.com", true),
+            ("example.com", "www.example.com", false),
+            ("badexample.com", "example.com", false),
+            ("www.example.com", "com", false),
+            ("www.example.com", "", false),
+            ("www.example.com", ".", false),
+        ] {
+            assert!(!fits(host, domain, host_only), "{host} {domain}");
+        }
+        let with = |change: fn(&mut SiteCookie)| {
+            let mut changed = cookie("a.test", true);
+            change(&mut changed);
+            SiteCookie::all_belong_to("a.test", &[changed])
+        };
+        assert!(!with(|c| c.value = "a\tb".to_owned().into()));
+        assert!(!with(|c| c.name = "a\nb".to_owned()));
+        assert!(!with(|c| c.value = "x".repeat(70_000).into()));
+        assert!(!SiteCookie::all_belong_to(
+            "a.test",
+            &vec![cookie("a.test", true); 301]
+        ));
+        assert!(!format!("{:?}", cookie("a.test", true)).contains("\"v\""));
     }
 
     #[test]

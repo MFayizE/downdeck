@@ -1,30 +1,18 @@
-//! A `cookies.txt` for one `yt-dlp` run. Nothing calls this yet: no part of Downdeck passes cookies
-//! to `yt-dlp` so far.
+//! A `cookies.txt` for one `yt-dlp` run, with the login that the user has agreed to hand over.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use dm_protocol::v1::SiteCookie;
+
 use super::private_temp::PrivateTempDir;
 use super::runner::RunnerError;
-
-/// One cookie the user agreed to hand over.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetscapeCookie {
-    pub domain: String,
-    pub include_subdomains: bool,
-    pub path: String,
-    pub secure: bool,
-    /// Unix time in seconds; `0` for a cookie of the browser session.
-    pub expires: u64,
-    pub name: String,
-    pub value: String,
-}
 
 /// Writes `cookies` to a file in `temp` that only the current user can read, and that goes away
 /// with `temp`.
 pub fn write_ephemeral_netscape_cookies(
     temp: &PrivateTempDir,
-    cookies: &[NetscapeCookie],
+    cookies: &[SiteCookie],
 ) -> Result<PathBuf, RunnerError> {
     let mut out = String::from("# Netscape HTTP Cookie File\n");
     for cookie in cookies {
@@ -35,10 +23,11 @@ pub fn write_ephemeral_netscape_cookies(
     Ok(path)
 }
 
-fn push_line(out: &mut String, cookie: &NetscapeCookie) -> Result<(), RunnerError> {
+fn push_line(out: &mut String, cookie: &SiteCookie) -> Result<(), RunnerError> {
     let refuse = |why: &str| Err(RunnerError::InvalidOption("cookies", why.to_owned()));
     let host = cookie.domain.trim_start_matches('.');
-    let fields = [host, &cookie.path, &cookie.name, &cookie.value];
+    let value = cookie.value.expose_secret();
+    let fields = [host, &cookie.path, &cookie.name, value];
     // A tab or a line break in a field would add a field or a whole cookie.
     if fields
         .iter()
@@ -52,16 +41,17 @@ fn push_line(out: &mut String, cookie: &NetscapeCookie) -> Result<(), RunnerErro
     }
     let flag = |on: bool| if on { "TRUE" } else { "FALSE" };
     // The reader refuses the whole file when the dot and the flag disagree.
-    let dot = if cookie.include_subdomains { "." } else { "" };
+    let dot = if cookie.host_only { "" } else { "." };
     let _ = writeln!(
         out,
         "{dot}{host}\t{}\t{}\t{}\t{}\t{}\t{}",
-        flag(cookie.include_subdomains),
+        flag(!cookie.host_only),
         cookie.path,
         flag(cookie.secure),
-        cookie.expires,
+        // 0 stands for a cookie of the browser session.
+        cookie.expires.unwrap_or(0),
         cookie.name,
-        cookie.value
+        value
     );
     Ok(())
 }
@@ -70,15 +60,15 @@ fn push_line(out: &mut String, cookie: &NetscapeCookie) -> Result<(), RunnerErro
 mod tests {
     use super::*;
 
-    fn cookie() -> NetscapeCookie {
-        NetscapeCookie {
+    fn cookie() -> SiteCookie {
+        SiteCookie {
             domain: "example.com".to_owned(),
-            include_subdomains: true,
+            host_only: false,
             path: "/".to_owned(),
             secure: true,
-            expires: 1_900_000_000,
+            expires: Some(1_900_000_000),
             name: "sid".to_owned(),
-            value: "abc=def".to_owned(),
+            value: "abc=def".to_owned().into(),
         }
     }
 
@@ -86,11 +76,11 @@ mod tests {
     fn the_file_is_private_and_goes_away_with_the_folder() {
         let data = tempfile::tempdir().expect("data");
         let temp = PrivateTempDir::create(data.path()).expect("private folder");
-        let host_only = NetscapeCookie {
+        let host_only = SiteCookie {
             domain: ".www.example.com".to_owned(),
-            include_subdomains: false,
+            host_only: true,
             secure: false,
-            expires: 0,
+            expires: None,
             ..cookie()
         };
         let path = write_ephemeral_netscape_cookies(&temp, &[cookie(), host_only]).expect("file");
@@ -112,20 +102,20 @@ mod tests {
         for bad in ["a\tb", "a\nb", "a\rb", "a\0b", "a\u{85}b"] {
             let text = || bad.to_owned();
             for changed in [
-                NetscapeCookie {
+                SiteCookie {
                     domain: text(),
                     ..cookie()
                 },
-                NetscapeCookie {
+                SiteCookie {
                     path: text(),
                     ..cookie()
                 },
-                NetscapeCookie {
+                SiteCookie {
                     name: text(),
                     ..cookie()
                 },
-                NetscapeCookie {
-                    value: text(),
+                SiteCookie {
+                    value: text().into(),
                     ..cookie()
                 },
             ] {
@@ -137,7 +127,7 @@ mod tests {
             }
         }
         for domain in ["", ".", "#example.com"] {
-            let changed = NetscapeCookie {
+            let changed = SiteCookie {
                 domain: domain.to_owned(),
                 ..cookie()
             };

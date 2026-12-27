@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { classify, effectiveUrl, extractExtension, parseHttpUrl } from "./classify";
-import { readConsentedHeaders, resolveStoreId } from "./credentials";
+import { readConsentedHeaders, readSiteLogin, resolveStoreId } from "./credentials";
 import { formatAge, formatBytes, formatSpeed } from "./format";
 import { executeHandoff, type HandoffDeps } from "./handoff";
 import {
@@ -567,6 +567,41 @@ describe("credentials default-deny & storeId scoping", () => {
     );
     expect(res2.consent.cookies).toBe(false);
     expect(getAllCookies).not.toHaveBeenCalled();
+  });
+
+  it("reads the login for a video only for a site that the person chose, and not from a private window", async () => {
+    const page = new URL("https://video.example.com/watch?v=1");
+    const cookie = { domain: ".example.com", hostOnly: false, path: "/", secure: true, name: "sid", value: "secret" };
+    const api = {
+      getAllCookieStores: async () => [{ id: "0", tabIds: [1] }],
+      hasCookiesPermission: vi.fn(async () => true),
+      isPrivateTab: vi.fn(async () => false),
+      getCookies: vi.fn(async () => [
+        { ...cookie, expirationDate: 1_900_000_000.7 },
+        { ...cookie, domain: "video.example.com", hostOnly: true, name: "session" },
+        { ...cookie, name: "tab", value: "a\tb" },
+      ]),
+    };
+    const chosen = { trustedHosts: [{ host: "video.example.com", includeSubdomains: false }] };
+    const off = { use: "off", cookies: [] };
+    expect(await readSiteLogin(page, 1, { trustedHosts: [] }, api)).toEqual(off);
+    expect(await readSiteLogin(new URL("https://example.com/"), 1, chosen, api)).toEqual(off);
+    api.hasCookiesPermission.mockResolvedValueOnce(false);
+    expect(await readSiteLogin(page, 1, chosen, api)).toEqual(off);
+    // The tab is in no store that the browser names.
+    expect(await readSiteLogin(page, 2, chosen, api)).toEqual(off);
+    api.isPrivateTab.mockResolvedValueOnce(true);
+    expect(await readSiteLogin(page, 1, chosen, api)).toEqual({ use: "private", cookies: [] });
+    expect(api.getCookies).not.toHaveBeenCalled();
+
+    expect(await readSiteLogin(page, 1, chosen, api)).toEqual({
+      use: "on",
+      cookies: [
+        { domain: ".example.com", host_only: false, path: "/", secure: true, expires: 1_900_000_000, name: "sid", value: "secret" },
+        { domain: "video.example.com", host_only: true, path: "/", secure: true, name: "session", value: "secret" },
+      ],
+    });
+    expect(api.getCookies).toHaveBeenCalledExactlyOnceWith({ url: page.href, storeId: "0" });
   });
 
   it("prefers Firefox item.cookieStoreId and fails closed on unknown store", async () => {

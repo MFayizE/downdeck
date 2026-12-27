@@ -155,6 +155,12 @@ impl DaemonServiceAdapter {
             .map_err(db_to_api_error)?
         {
             video.dest_dir = dest_dir;
+            let login = mgr
+                .video_logins
+                .lock()
+                .ok()
+                .and_then(|all| all.get(id).cloned());
+            video.cookies = login.unwrap_or_default();
             video.tags = kept_tags(&old, "media");
             return self.enqueue_media(video).await;
         }

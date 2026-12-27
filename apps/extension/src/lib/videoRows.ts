@@ -11,10 +11,15 @@ export const PROTECTED_TEXT = "This video is copy-protected, so it cannot be dow
 const FFMPEG_TEXT = "Better qualities need FFmpeg. Add it in Downdeck, Settings, Browser and video.";
 
 /** Failures that end when the person does something or waits. The others stay. */
-const CAN_PASS: readonly StreamFailure[] = ["daemon_offline", "host_missing", "install_ytdlp", "no_answer", "no_space", "failed"];
+const CAN_PASS: readonly StreamFailure[] = ["daemon_offline", "host_missing", "install_ytdlp", "no_answer", "no_space", "login_needed", "login_refused", "failed"];
 
 export function noRows(why: StreamFailure): VideoRows {
-  return { rows: [], error: STREAM_FAILURE_TEXT[why], again: CAN_PASS.includes(why) };
+  return {
+    rows: [],
+    error: STREAM_FAILURE_TEXT[why],
+    again: CAN_PASS.includes(why),
+    ...(why === "login_needed" ? { login: true } : {}),
+  };
 }
 
 const text = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);

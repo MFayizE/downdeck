@@ -27,6 +27,10 @@ use crate::governor::{ActiveRttSample, EffectiveLimit, SystemSlotClock};
 use crate::metered::MeteredPolicy;
 use crate::protocols_api::ProtocolSuccess;
 
+/// Why a video cannot go on after a restart, or start again when it was complete.
+pub(super) const LOGIN_IS_GONE: &str = "This video needs your login, which Downdeck does not store. \
+     Start it once more in your browser, with the button on the video";
+
 const METERED_DB_KEY: &str = "metered_paused_v1";
 /// The schedule is looked at once a second while something runs.
 const GOVERNOR_TICK: Duration = Duration::from_secs(1);
@@ -489,6 +493,9 @@ impl DownloadManager {
             }
             return;
         }
+        if outcome.is_ok() {
+            self.forget_login(id);
+        }
         match outcome {
             Ok(Some(done)) => {
                 // The row had only a name of our own until now.
@@ -533,6 +540,14 @@ impl DownloadManager {
         let request: MediaEnqueueRequest =
             serde_json::from_str(request).map_err(|e| e.to_string())?;
         let folder = self.current_settings().default_dest_dir;
+        let login = self
+            .video_logins
+            .lock()
+            .ok()
+            .and_then(|all| all.get(id).cloned());
+        if request.needs_login && login.is_none() {
+            return Err(LOGIN_IS_GONE.to_owned());
+        }
         let Some(Ok(_turn)) = cancel
             .run_until_cancelled(self.postproc.media_turns.acquire())
             .await
@@ -563,6 +578,7 @@ impl DownloadManager {
         run_ytdlp(
             &self.postproc.processor.sidecars,
             &options,
+            login.unwrap_or_default(),
             cancel.clone(),
             lines,
         )
