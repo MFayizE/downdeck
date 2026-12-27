@@ -322,11 +322,10 @@ fn program_behind(process: HANDLE) -> Option<PathBuf> {
     (ok != 0).then(|| PathBuf::from(OsString::from_wide(path)))
 }
 
-/// Ends every program that runs from a file in `dir`, except this one. Returns when their files are
-/// free, or after some seconds.
-pub(crate) fn end_programs_in(dir: &Path) {
+/// See [`crate::uninstall::end_programs_in`]. Returns when the files are free, or after some seconds.
+pub(crate) fn end_programs_in(place: &Path) {
     // Both paths in the same form: one of them can have short names, or go through a link.
-    let Ok(dir) = dir.canonicalize() else {
+    let Ok(place) = place.canonicalize() else {
         return;
     };
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
@@ -340,7 +339,7 @@ pub(crate) fn end_programs_in(dir: &Path) {
             continue;
         }
         let program = program_behind(process).and_then(|program| program.canonicalize().ok());
-        if program.is_some_and(|program| program.starts_with(&dir)) {
+        if program.is_some_and(|program| program.starts_with(&place)) {
             // SAFETY: `process` is open with the rights for both calls.
             unsafe {
                 TerminateProcess(process, 0);

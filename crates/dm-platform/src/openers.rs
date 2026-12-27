@@ -505,6 +505,14 @@ mod os {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop_file(opener: &Opener) -> String {
     let program = opener.program.to_string_lossy();
+    // Without a desktop such as GNOME or KDE, `xdg-open` takes quotes for a part of the name. So they
+    // are there only when the name needs them.
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-+".contains(c);
+    let exec = if program.chars().all(is_plain) {
+        program.clone().into_owned()
+    } else {
+        format!("\"{}\"", crate::startup::quoted_for_exec(&program))
+    };
     let types: Vec<&str> = opener.kinds.iter().map(|kind| kind.mime).collect();
     format!(
         "[Desktop Entry]
@@ -512,7 +520,7 @@ Type=Application
 Version=1.0
 Name={name}
 Comment={about}
-Exec=\"{quoted}\" {argument} %U
+Exec={exec} {argument} %U
 TryExec={plain}
 Icon={id}
 Terminal=false
@@ -521,7 +529,6 @@ MimeType={types};
 ",
         name = opener.name,
         about = opener.about,
-        quoted = crate::startup::quoted_for_exec(&program),
         argument = opener.argument,
         plain = program.replace('\\', "\\\\"),
         id = opener.id,
@@ -591,6 +598,14 @@ mod tests {
         assert_eq!(
             program_of_exec(desktop_value(&text, "Exec").unwrap()),
             "/home/me/My Apps/Program.AppImage"
+        );
+        let plain = Opener {
+            program: PathBuf::from("/home/me/Apps/Program_1.0.AppImage"),
+            ..opener
+        };
+        assert_eq!(
+            desktop_value(&desktop_file(&plain), "Exec"),
+            Some("/home/me/Apps/Program_1.0.AppImage --open %U")
         );
     }
 

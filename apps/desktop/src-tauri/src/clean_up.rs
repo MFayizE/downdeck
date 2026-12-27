@@ -2,14 +2,16 @@
 //! Then no browser and no link leads to a program that is gone. With the tick for the data, the list,
 //! the settings and the saved logins go too. A downloaded file is never deleted.
 
+use std::os::windows::process::CommandExt as _;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use dm_native_host::register::{BrowserKind, SystemRegistry, apply_uninstall, current_home_dir};
 use dm_platform::uninstall::{end_programs_in, forget_credentials};
 use dm_platform::{AppDirs, VAULT_SERVICE_NAME};
 
-use crate::{link_programs, startup};
+use crate::{daemon, link_programs, startup};
 
 const FLAG: &str = "--clean-up";
 const FLAG_WITH_DATA: &str = "--clean-up=all";
@@ -52,6 +54,9 @@ pub fn run(dirs: &AppDirs, what: CleanUp) {
     if dirs.is_portable() {
         return;
     }
+    if let Ok(this) = std::env::current_exe() {
+        end_programs(&this);
+    }
     link_programs::withdraw();
     let _ = startup::set(false, false);
     // The entries first, or a browser would start the connector again.
@@ -65,6 +70,26 @@ pub fn run(dirs: &AppDirs, what: CleanUp) {
         // Only when nothing is left in it.
         let _ = std::fs::remove_dir(&dirs.root_dir);
     }
+}
+
+/// The MSI takes the files away from programs that run, and the daemon would go on without its file.
+/// Not all programs in the folder: the uninstaller can be one of them.
+fn end_programs(this: &Path) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // The application first, because it would start the daemon again.
+    end_programs_in(this);
+    if let Some(daemon) = daemon::locate_daemon_binary(this, None, false) {
+        // It writes everything down and ends, or gives up after 15 seconds.
+        let _ = Command::new(&daemon)
+            .arg("--stop")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        end_programs_in(&daemon);
+    }
+    end_programs_in(&this.with_file_name("downdeck-native-host.exe"));
 }
 
 /// Deletes only what Downdeck has made: in a special setup, the downloads are in the same folder.
