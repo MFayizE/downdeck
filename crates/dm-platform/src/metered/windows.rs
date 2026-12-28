@@ -57,6 +57,7 @@ struct Apartment {
 
 impl Apartment {
     fn enter() -> Result<Self, MeteredError> {
+        crate::windows::keep_com();
         // SAFETY: the reserved argument is null as documented; the flag is a valid COINIT value.
         let hr = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED.cast_unsigned()) };
         if hr < 0 {
