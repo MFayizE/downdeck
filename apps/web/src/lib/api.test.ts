@@ -100,7 +100,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     for (const [page, base] of [["/", "/"], ["/index.html", "/"], ["/downdeck/", "/downdeck/"], ["/apps/downdeck/", "/apps/downdeck/"]]) {
       history.replaceState(null, "", page);
       expect(new URL(url, document.baseURI).href).toBe(`${origin}${base}v1/health`);
-      expect(eventsUrl(250)).toBe(`${ws}${base}v1/events?interval_ms=250`);
+      expect(eventsUrl(250)).toBe(`${ws}${base}v1/events?interval_ms=250&heartbeat=true`);
     }
     history.replaceState(null, "", "/");
   });

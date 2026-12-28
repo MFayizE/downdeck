@@ -155,7 +155,7 @@ export const api = {
 
 /** `v1/events` beside this page (same origin: the session cookie authenticates the upgrade). */
 export function eventsUrl(intervalMs = 250): string {
-  const url = new URL(`v1/events?interval_ms=${intervalMs}`, document.baseURI);
+  const url = new URL(`v1/events?interval_ms=${intervalMs}&heartbeat=true`, document.baseURI);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }
