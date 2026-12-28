@@ -85,12 +85,15 @@ pub fn on_state<R: Runtime>(app: &AppHandle<R>, id: &str, to: DownloadState) {
         {
             arrive(app, id, false);
         }
-        DownloadState::Cancelled => {
-            save_prompt::forget(app, id);
-            progress_window::forget(app, id);
-        }
+        DownloadState::Cancelled => on_gone(app, id),
         _ => {}
     }
+}
+
+/// The download is cancelled, or it is not in the list any more. No small window has a use for it.
+pub fn on_gone<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    save_prompt::forget(app, id);
+    progress_window::forget(app, id);
 }
 
 /// The app may have been started for a download that is already running by now.
@@ -99,6 +102,12 @@ pub fn on_resync<R: Runtime>(app: &AppHandle<R>, rows: &[DownloadRow]) {
         return;
     };
     for row in rows {
+        // The message about it may be among those that were lost.
+        if row.state == DownloadState::Cancelled
+            && (state.progress_window.holds(&row.id) || state.save_prompt.holds(&row.id))
+        {
+            on_gone(app, &row.id);
+        }
         if state.arrivals.is_new(row.created_at)
             && matches!(row.state, DownloadState::Running | DownloadState::Completed)
             && state.arrivals.first_time(&row.id)

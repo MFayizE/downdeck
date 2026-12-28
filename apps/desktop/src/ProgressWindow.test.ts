@@ -342,6 +342,15 @@ describe("the window that shows the progress of new downloads", () => {
     }
   });
 
+  it("closes when its last download was cancelled or removed elsewhere", async () => {
+    render(ProgressWindow);
+    await screen.findByText("film.mp4: Running");
+    show([]);
+    expect(sent("dismiss_progress")).toEqual([]);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(sent("dismiss_progress")).toEqual([{ id: null }]));
+  });
+
   it("can be used again after calls that failed", async () => {
     answers.get_progress_window = new Error("The service did not answer in time.");
     answers.pause_download = new Error("The service did not answer in time.");

@@ -11,8 +11,8 @@ use dm_daemon::{DaemonConfig, DaemonRuntime};
 use dm_ipc::IpcClient;
 use dm_platform::{AppDirs, resolve_app_dirs};
 use dm_protocol::v1::{
-    DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, NetworkSettingsDto, PriorityMode,
-    ResumeRequest, SettingsPatch,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest,
+    NetworkSettingsDto, PriorityMode, ResumeRequest, SettingsPatch,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -279,6 +279,41 @@ async fn the_windows_hear_that_nothing_arrives() {
     assert!(quiet < SIZE as u64);
     fx.site.go_on.store(true, Ordering::SeqCst);
     fx.complete(&id).await;
+    fx.stop().await;
+}
+
+/// The small window with the progress closes with this message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_windows_hear_of_a_cancelled_download_and_of_nothing_after_it() {
+    let fx = Fixture::new().await;
+    for path in ["/slow/file.bin", "/stall/file.bin"] {
+        let mut events = fx.client.subscribe_events(None).await.expect("events");
+        let id = fx.add(path, 2).await;
+        fx.until(&id, "some bytes", |d| d.summary.downloaded_bytes > 0)
+            .await;
+        let request = CancelRequest {
+            delete_partial: true,
+        };
+        fx.client.cancel(&id, request).await.expect("cancel");
+        let mut states = Vec::new();
+        while let Ok(event) =
+            tokio::time::timeout(Duration::from_secs(4), events.next_event()).await
+        {
+            if let Some(DownloadEvent::StateChanged {
+                id: of, from, to, ..
+            }) = event.expect("event")
+                && of == id
+            {
+                states.push((from, to));
+            }
+            if states.len() > 20 {
+                break;
+            }
+        }
+        let (from, to) = states.last().expect("no message at all");
+        assert_eq!(*to, DownloadState::Cancelled, "{path}: {states:?}");
+        assert_ne!(*from, DownloadState::Cancelled, "{path}: {states:?}");
+    }
     fx.stop().await;
 }
 

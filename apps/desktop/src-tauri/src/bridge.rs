@@ -599,8 +599,11 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 _ => None,
             };
             // From running to running: it only goes on in another folder.
-            let moved =
-                matches!(event, DiscreteEventView::StateChanged { from, to, .. } if from == to);
+            let moved = matches!(
+                event,
+                DiscreteEventView::StateChanged { from, to, .. }
+                    if from == to && *to != DownloadState::Cancelled
+            );
             if let Some((id, to)) = state_update.filter(|_| !moved) {
                 crate::arrival::on_state(&self.app, id, to);
             }

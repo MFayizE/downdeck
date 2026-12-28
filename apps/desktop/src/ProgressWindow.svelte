@@ -305,7 +305,9 @@
   });
 </script>
 
+<!-- No message comes when another program removes a download. -->
 <svelte:window
+  onfocus={() => void refresh()}
   onkeydown={(e) => {
     if (e.key === "Escape" && !e.defaultPrevented) void dismiss();
   }}

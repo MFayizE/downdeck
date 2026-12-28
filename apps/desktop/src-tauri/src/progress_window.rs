@@ -80,6 +80,16 @@ impl ProgressWindow {
         })
     }
 
+    /// Whether the window still shows this download, of which the daemon knows `state`. `None`: it is
+    /// not in the list any more.
+    fn keeps(&self, id: &str, state: Option<DownloadState>) -> bool {
+        let gone = matches!(state, None | Some(DownloadState::Cancelled));
+        if gone {
+            self.remove(id);
+        }
+        !gone
+    }
+
     pub fn closed(&self) {
         self.with(|lists| {
             lists.shown.clear();
@@ -200,7 +210,8 @@ pub struct ProgressWindowView {
     pub theme: ThemePref,
 }
 
-/// What the window shows. Downloads that are gone meanwhile leave the list.
+/// What the window shows. Downloads that are gone or cancelled meanwhile leave the list, and the window
+/// closes itself when nothing is left.
 pub async fn view(state: &AppState) -> Result<ProgressWindowView, CommandError> {
     let mut items = Vec::new();
     for id in state.progress_window.ids() {
@@ -209,9 +220,16 @@ pub async fn view(state: &AppState) -> Result<ProgressWindowView, CommandError> 
             async move { c.get_download(&id).await }
         });
         match found.await {
-            Ok(download) => items.push(download.into()),
+            Ok(download) => {
+                if state
+                    .progress_window
+                    .keeps(&id, Some(download.summary.state))
+                {
+                    items.push(download.into());
+                }
+            }
             Err(CommandError::Api { status: 404, .. }) => {
-                state.progress_window.remove(&id);
+                state.progress_window.keeps(&id, None);
             }
             Err(error) => return Err(error),
         }
@@ -300,6 +318,19 @@ mod tests {
         }
         assert_eq!(window.ids().len(), MAX_SHOWN);
         assert!(!window.holds("0"), "the oldest one gave way");
+    }
+
+    #[test]
+    fn a_cancelled_or_removed_download_does_not_stay_in_the_window() {
+        let window = ProgressWindow::default();
+        for id in ["runs", "cancelled", "removed", "done"] {
+            window.add(id);
+        }
+        assert!(window.keeps("runs", Some(DownloadState::Running)));
+        assert!(window.keeps("done", Some(DownloadState::Completed)));
+        assert!(!window.keeps("cancelled", Some(DownloadState::Cancelled)));
+        assert!(!window.keeps("removed", None));
+        assert_eq!(window.ids(), ["done", "runs"]);
     }
 
     #[test]
