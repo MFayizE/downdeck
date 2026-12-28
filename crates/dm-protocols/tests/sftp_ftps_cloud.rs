@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use dm_net::{SecureHttpTransport, TransportConfig};
+use dm_core::error::NetError;
+use dm_net::{BandwidthPacer, SecureHttpTransport, TransportConfig};
 use dm_protocol::Redacted;
 use dm_protocols::cloud::CloudError;
 use dm_protocols::cloud::github::{resolve_git_lfs_object, resolve_github_release_asset};
@@ -16,6 +17,7 @@ use dm_protocols::cloud::s3::{
     fetch_s3_object_bounded, sign_aws_sigv4,
 };
 use dm_protocols::ftps::{FtpsDownloadConfig, FtpsError, download_ftps, reject_ftp_crlf};
+use dm_protocols::hooks::Hooks;
 use dm_protocols::sftp::{
     HostKeyCheck, KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig,
     SftpError, format_sha256_fingerprint, verify_host_key,
@@ -1007,6 +1009,17 @@ async fn ftps_ignores_hostile_pasv_redirect_ip_and_honors_kill_switch() {
 async fn spawn_rest_ftp_server(
     payload: Arc<Vec<u8>>,
 ) -> (SocketAddr, Arc<std::sync::Mutex<Vec<u64>>>) {
+    spawn_ftp_server_silent_at(payload, "never", CancellationToken::new()).await
+}
+
+/// As [`spawn_rest_ftp_server`]. It gives no answer to the command `silent_at` and to none after
+/// that, and cancels `silent` instead. Two of these are no commands: `half` stops in the middle of
+/// the file and `226` after all of it.
+async fn spawn_ftp_server_silent_at(
+    payload: Arc<Vec<u8>>,
+    silent_at: &'static str,
+    silent: CancellationToken,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<u64>>>) {
     let ctrl = TcpListener::bind("127.0.0.1:0").await.expect("ctrl");
     let addr = ctrl.local_addr().expect("ctrl addr");
     let rests = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
@@ -1015,7 +1028,12 @@ async fn spawn_rest_ftp_server(
         while let Ok((mut sock, _)) = ctrl.accept().await {
             let payload = Arc::clone(&payload);
             let rests = Arc::clone(&rests_s);
+            let silent = silent.clone();
             tokio::spawn(async move {
+                if silent_at == "banner" {
+                    silent.cancel();
+                    std::future::pending::<()>().await;
+                }
                 let data_l = TcpListener::bind("127.0.0.1:0").await.expect("data");
                 let data_port = data_l.local_addr().expect("data addr").port();
                 let _ = sock.write_all(b"220 mock-ftp\r\n").await;
@@ -1026,6 +1044,10 @@ async fn spawn_rest_ftp_server(
                         break;
                     }
                     let line = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if line.starts_with(silent_at) {
+                        silent.cancel();
+                        std::future::pending::<()>().await;
+                    }
                     let reply: String = if line.starts_with("AUTH") {
                         "500 no tls\r\n".into()
                     } else if line.starts_with("USER") {
@@ -1050,7 +1072,19 @@ async fn spawn_rest_ftp_server(
                         let _ = sock.write_all(b"150 opening\r\n").await;
                         if let Ok((mut ds, _)) = data_l.accept().await {
                             let start = usize::try_from(rest_off).unwrap_or(payload.len());
-                            let _ = ds.write_all(&payload[start.min(payload.len())..]).await;
+                            let end = match silent_at {
+                                "half" => payload.len() / 2,
+                                _ => payload.len(),
+                            };
+                            let _ = ds.write_all(&payload[start.min(end)..end]).await;
+                            if silent_at == "half" {
+                                silent.cancel();
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        if silent_at == "226" {
+                            silent.cancel();
+                            std::future::pending::<()>().await;
                         }
                         "226 done\r\n".into()
                     } else if line.starts_with("QUIT") {
@@ -1155,4 +1189,236 @@ async fn sftp_resumes_from_ddpart_offset_and_truncates_when_resume_disabled() {
         .expect("fresh sftp download");
     assert_eq!(r2.resumed_from_offset, 0);
     assert_eq!(std::fs::read(&r2.final_path).expect("final2"), payload);
+
+    // Everything was here before, only the end was missing.
+    let dl3 = dir.path().join("dl3");
+    std::fs::create_dir_all(&dl3).expect("dl3");
+    std::fs::write(dl3.join("data.bin.ddpart"), &payload).expect("stage");
+    let r3 = client
+        .download(&url, &dl3, cfg(true), CancellationToken::new())
+        .await
+        .expect("complete sftp download");
+    assert_eq!(r3.resumed_from_offset, payload.len() as u64);
+    assert_eq!(std::fs::read(&r3.final_path).expect("final3"), payload);
+}
+
+/// Holds the paused clock until `start` is cancelled, and then lets it run much faster than the real
+/// one. So a limit of 30 s is over soon, but not before a loopback connection had time to answer.
+fn fast_clock(start: CancellationToken) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            // The clock does not jump by itself while a blocking task runs.
+            let _ = tokio::task::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_millis(2));
+            })
+            .await;
+            if start.is_cancelled() {
+                tokio::time::advance(Duration::from_millis(500)).await;
+            }
+        }
+    })
+}
+
+const NOTHING_HANGS: Duration = Duration::from_secs(600);
+
+#[tokio::test(start_paused = true)]
+async fn an_ftp_server_that_stops_to_answer_is_an_error_and_the_transfer_can_be_cancelled() {
+    let payload = Arc::new(vec![7u8; 100_000]);
+    let steps = [
+        "banner", "AUTH", "USER", "PASS", "TYPE", "SIZE", "REST", "PASV", "RETR", "half",
+    ];
+    for step in steps {
+        for cancelled in [false, true] {
+            let silent = CancellationToken::new();
+            let clock = fast_clock(silent.clone());
+            let server = spawn_ftp_server_silent_at(Arc::clone(&payload), step, silent.clone());
+            let (addr, _) = server.await;
+            let dir = TempDir::new().expect("tempdir");
+            if step == "REST" {
+                std::fs::write(dir.path().join("data.bin.ddpart"), b"1234").expect("stage");
+            }
+            let cancel = CancellationToken::new();
+            if cancelled {
+                let (cancel, silent) = (cancel.clone(), silent.clone());
+                tokio::spawn(async move {
+                    silent.cancelled().await;
+                    cancel.cancel();
+                });
+            }
+            let cfg = FtpsDownloadConfig {
+                allow_private_network: true,
+                allow_plaintext_ftp: true,
+                ..FtpsDownloadConfig::default()
+            };
+            let started = tokio::time::Instant::now();
+            let url = format!("ftp://127.0.0.1:{}/pub/data.bin", addr.port());
+            let download = download_ftps(&url, dir.path(), cfg, cancel);
+            let ended = tokio::time::timeout(NOTHING_HANGS, download).await;
+            let ended = ended.unwrap_or_else(|_| panic!("{step}: it waits for ever"));
+            let took = started.elapsed().as_secs();
+            clock.abort();
+            if cancelled {
+                assert!(
+                    matches!(ended, Err(FtpsError::Cancelled)),
+                    "{step}: {ended:?}"
+                );
+                assert!(took < 15, "{step}: {took} s");
+            } else {
+                let late = matches!(ended, Err(FtpsError::Net(NetError::Timeout(_))));
+                assert!(late, "{step}: {ended:?}");
+                assert!((29..45).contains(&took), "{step}: {took} s");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ftp_file_that_is_all_here_is_complete_without_a_last_word_of_the_server() {
+    let payload: Arc<Vec<u8>> = Arc::new((0..100_000u32).map(|i| (i % 251) as u8).collect());
+    let cfg = || FtpsDownloadConfig {
+        allow_private_network: true,
+        allow_plaintext_ftp: true,
+        ..FtpsDownloadConfig::default()
+    };
+    for step in ["226", "QUIT"] {
+        let silent = CancellationToken::new();
+        let clock = fast_clock(silent.clone());
+        let (addr, _) = spawn_ftp_server_silent_at(Arc::clone(&payload), step, silent).await;
+        let dir = TempDir::new().expect("tempdir");
+        let url = format!("ftp://127.0.0.1:{}/pub/data.bin", addr.port());
+        let download = download_ftps(&url, dir.path(), cfg(), CancellationToken::new());
+        let ended = tokio::time::timeout(NOTHING_HANGS, download).await;
+        let report = ended.expect("it waits for ever").expect("a complete file");
+        clock.abort();
+        assert_eq!(std::fs::read(&report.final_path).expect("final"), *payload);
+    }
+
+    // Everything was here before, only the end was missing.
+    let clock = fast_clock(CancellationToken::new());
+    let (addr, rests) = spawn_rest_ftp_server(Arc::clone(&payload)).await;
+    let url = format!("ftp://127.0.0.1:{}/pub/data.bin", addr.port());
+    let dir = TempDir::new().expect("tempdir");
+    let part = dir.path().join("data.bin.ddpart");
+    std::fs::write(&part, &*payload).expect("stage");
+    let report = download_ftps(&url, dir.path(), cfg(), CancellationToken::new())
+        .await
+        .expect("a complete file");
+    assert_eq!(report.resumed_from_offset, payload.len() as u64);
+    assert_eq!(std::fs::read(&report.final_path).expect("final"), *payload);
+    assert!(rests.lock().expect("rests").is_empty(), "loaded again");
+
+    // More than the server has cannot be the same file.
+    std::fs::remove_file(&report.final_path).expect("remove");
+    std::fs::write(&part, vec![1; payload.len() + 1]).expect("stage");
+    let report = download_ftps(&url, dir.path(), cfg(), CancellationToken::new())
+        .await
+        .expect("a new file");
+    clock.abort();
+    assert_eq!(report.resumed_from_offset, 0);
+    assert_eq!(std::fs::read(&report.final_path).expect("final"), *payload);
+}
+
+fn sftp_config(hooks: Hooks) -> SftpDownloadConfig {
+    SftpDownloadConfig {
+        auth: SftpAuth::Password {
+            username: "tester".to_owned(),
+            password: Redacted::new("s3cret".to_owned()),
+        },
+        allow_private_network: true,
+        resume: true,
+        overwrite_existing: false,
+        connect_timeout: Duration::from_secs(5),
+        origin_timestamp_secs: 1_700_000_000,
+        network_binding: dm_platform::NetworkBindingPolicy::default(),
+        proxy: None,
+        hooks,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ssh_server_that_never_greets_is_an_error_and_the_transfer_can_be_cancelled() {
+    for cancelled in [false, true] {
+        let silent = CancellationToken::new();
+        let clock = fast_clock(silent.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ssh");
+        let port = listener.local_addr().expect("ssh addr").port();
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let server = tokio::spawn(async move {
+            let _open = listener.accept().await;
+            silent.cancel();
+            if cancelled {
+                stop.cancel();
+            }
+            std::future::pending::<()>().await;
+        });
+        let dir = TempDir::new().expect("tempdir");
+        let client = SftpClient::new(KnownHostsStore::new(KnownHostsMode::Portable {
+            app_known_hosts: dir.path().join("kh"),
+        }));
+        let url = format!("sftp://tester@127.0.0.1:{port}/pub/data.bin");
+        let download = client.download(&url, dir.path(), sftp_config(Hooks::default()), cancel);
+        let ended = tokio::time::timeout(NOTHING_HANGS, download).await;
+        let ended = ended.expect("it waits for ever");
+        clock.abort();
+        server.abort();
+        if cancelled {
+            assert!(matches!(ended, Err(SftpError::Cancelled)), "{ended:?}");
+        } else {
+            let late = matches!(ended, Err(SftpError::Net(NetError::Timeout(_))));
+            assert!(late, "{ended:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_sftp_session_stays_open_while_the_transfers_are_on_hold() {
+    let start = CancellationToken::new();
+    let clock = fast_clock(start.clone());
+    let key = make_test_ed25519_key(10);
+    let payload: Vec<u8> = (0..400_000u32).map(|i| (i % 253) as u8).collect();
+    let (addr, _auth, _task) = spawn_mock_sftp_server(key.clone(), payload.clone()).await;
+    let dir = TempDir::new().expect("tempdir");
+    let store = KnownHostsStore::new(KnownHostsMode::Portable {
+        app_known_hosts: dir.path().join("kh"),
+    });
+    let public = key.public_key().to_openssh().expect("openssh");
+    store
+        .approve_host_key("127.0.0.1", addr.port(), &public)
+        .expect("approve");
+
+    // The first bytes put everything on hold.
+    let pacer = Arc::new(BandwidthPacer::default());
+    let held = Arc::new(AtomicBool::new(false));
+    let (gate, holding) = (Arc::clone(&pacer), Arc::clone(&held));
+    let hooks = Hooks {
+        pacer: Some(Arc::clone(&pacer)),
+        progress: Some(Arc::new(move |done, _| {
+            if done > 0 && !holding.swap(true, Ordering::SeqCst) {
+                gate.set_limit(Some(0));
+            }
+        })),
+    };
+    let url = format!("sftp://tester@127.0.0.1:{}/pub/data.bin", addr.port());
+    let folder = dir.path().to_path_buf();
+    let download = tokio::spawn(async move {
+        SftpClient::new(store)
+            .download(&url, &folder, sftp_config(hooks), CancellationToken::new())
+            .await
+    });
+    let real_pause =
+        || tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(100)));
+    while !held.load(Ordering::SeqCst) {
+        assert!(!download.is_finished());
+        real_pause().await.expect("pause");
+    }
+    real_pause().await.expect("pause");
+    start.cancel();
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    clock.abort();
+    let _clock = fast_clock(CancellationToken::new());
+    assert!(!download.is_finished());
+    pacer.set_limit(None);
+    let report = download.await.expect("task").expect("the session is gone");
+    assert_eq!(std::fs::read(&report.final_path).expect("final"), payload);
 }
