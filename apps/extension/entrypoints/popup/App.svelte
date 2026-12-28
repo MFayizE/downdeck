@@ -6,7 +6,7 @@
   import Icon from "../../src/lib/brand/Icon.svelte";
   import { parseHttpUrl } from "../../src/lib/classify";
   import { describeConnection } from "../../src/lib/connection";
-  import { whyKept } from "../../src/lib/failure";
+  import { PAGE_NOT_READ, whyKept } from "../../src/lib/failure";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { hostMatchesRules, isOneShotBypassActive, isVideoButtonMuted } from "../../src/lib/settings";
   import { OPEN_PICKER_KEY, OPEN_PICKER_MS } from "../../src/lib/streamPicker";
@@ -41,6 +41,10 @@
     Boolean(snap && host && onVideos && isVideoButtonMuted(snap.settings, host)),
   );
   const lastFailure = $derived(snap?.log[0]?.outcome === "fail_open" ? snap.log[0] : null);
+  const whatFailed = $derived.by(() => {
+    if (lastFailure?.reason === PAGE_NOT_READ) return "";
+    return lastFailure?.fromMenu ? "The last link was not added." : "The browser kept the last download.";
+  });
 
   async function refresh(): Promise<void> {
     try {
@@ -114,7 +118,7 @@
       const res = await ask<{ ok?: boolean }>({ type: "capture_active_tab", tabId, mode: "page" });
       if (!res?.ok) throw new Error("no links");
       return "The links are in a new tab.";
-    }, "The links of this page cannot be read.");
+    }, PAGE_NOT_READ);
 
   /** Opened by the button on a video, only to ask for the login. The page is behind this window. */
   const onlyLogin = location.hash.startsWith("#login=");
@@ -318,7 +322,7 @@
 
     {#if lastFailure}
       <p class="hint">
-        {lastFailure.fromMenu ? "The last link was not added." : "The browser kept the last download."}
+        {whatFailed}
         {whyKept(lastFailure.reason)}
         {lastFailure.duplicatePossible ? "Downdeck may have it too." : ""}
       </p>

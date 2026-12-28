@@ -1,6 +1,9 @@
 /** For a connector from before magnet links. */
 export const TOO_OLD_FOR_MAGNETS = "Downdeck is too old for magnet links. Update it.";
 
+/** For a page that lets no extension read its links, such as one of the browser itself. */
+export const PAGE_NOT_READ = "The links of this page cannot be read.";
+
 /** Why a download stayed in the browser, in words. Codes are for programs, not for people. */
 const WHY: Record<string, string> = {
   host_missing: "This browser is not connected to Downdeck.",
