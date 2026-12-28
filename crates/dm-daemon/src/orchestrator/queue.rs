@@ -12,7 +12,8 @@ use dm_protocol::v1::{DownloadState, DownloadSummary, LinePlace};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{DownloadManager, RunningTaskEntry, db_to_api_error, handoff};
+use super::running::{RunningTaskEntry, places_taken};
+use super::{DownloadManager, db_to_api_error, handoff};
 
 /// Settings key of the downloads that a shutdown interrupted (JSON list of ids).
 const INTERRUPTED_KEY: &str = "interrupted_downloads_v1";
@@ -112,7 +113,14 @@ impl DownloadManager {
 
     /// Whether `id` can start next to what is running: there is a place, also in its queue.
     fn has_place(&self, id: &str, running: &HashMap<String, RunningTaskEntry>) -> bool {
-        running.len() < self.max_running() && self.queues.admits(id, running.keys())
+        let taken = running
+            .iter()
+            .filter(|(_, entry)| entry.takes_a_place())
+            .map(|(id, _)| id);
+        // Its last run still ends: two runs must never write to one file.
+        !running.contains_key(id)
+            && places_taken(running) < self.max_running()
+            && self.queues.admits(id, taken)
     }
 
     /// `true` when it was in the line.
@@ -183,12 +191,13 @@ impl DownloadManager {
     }
 
     pub(super) fn drain_queue(self: &Arc<Self>) {
-        while !self.shutdown_token.is_cancelled() {
+        // Without the VPN every start would fail.
+        while !self.shutdown_token.is_cancelled() && !self.vpn.is_down() {
             let Ok(mut running) = self.running.lock() else {
                 break;
             };
             let next = {
-                if running.len() >= self.max_running() {
+                if places_taken(&running) >= self.max_running() {
                     break;
                 }
                 let Ok(mut queue) = self.pending_queue.lock() else {
@@ -230,7 +239,10 @@ impl DownloadManager {
         let Ok(mut running) = self.running.lock() else {
             return;
         };
-        if running.contains_key(&id) {
+        if running
+            .get(&id)
+            .is_some_and(|run| !run.cancel.is_cancelled())
+        {
             return;
         }
         {

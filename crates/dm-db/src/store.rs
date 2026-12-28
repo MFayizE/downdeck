@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dm_core::error::DbError;
 use dm_core::traits::{BoxFuture, MetadataStore, SegmentCheckpoint, VerifiedBlockCv};
@@ -31,6 +31,8 @@ use crate::schema::{
 
 /// How many of the newest rows [`SqliteStore::recent_folders`] looks at.
 const RECENT_FOLDER_ROWS: i64 = 500;
+/// How long the details of a download wait for a look at its file.
+const LOOK_FOR_FILE: Duration = Duration::from_millis(1_500);
 
 /// Configuration for opening [`SqliteStore`].
 #[derive(Debug, Clone)]
@@ -516,9 +518,16 @@ impl SqliteStore {
     /// it `Present` or `Missing` without ever deleting the history row.
     pub async fn refresh_file_presence(&self, id: &str) -> Result<FilePresence, DbError> {
         let detail = self.get_download(id).await?;
-        let presence = match detail.summary.final_path.as_deref() {
-            Some(p) if Path::new(p).exists() => FilePresence::Present,
-            Some(_) => FilePresence::Missing,
+        let presence = match detail.summary.final_path {
+            Some(path) => {
+                // A network drive that is gone can take a minute to say so.
+                let look = tokio::task::spawn_blocking(move || Path::new(&path).exists());
+                match tokio::time::timeout(LOOK_FOR_FILE, look).await {
+                    Ok(Ok(true)) => FilePresence::Present,
+                    Ok(Ok(false)) => FilePresence::Missing,
+                    _ => return Ok(detail.summary.file_presence),
+                }
+            }
             None => FilePresence::NotFinalized,
         };
 

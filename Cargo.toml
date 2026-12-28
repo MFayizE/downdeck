@@ -18,7 +18,7 @@ members = [
 exclude = ["fuzz", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -27,18 +27,18 @@ repository = "https://github.com/MFayizE/downdeck"
 
 [workspace.dependencies]
 # Internal workspace crates
-dm-protocol = { path = "crates/dm-protocol", version = "0.4.0" }
-dm-platform = { path = "crates/dm-platform", version = "0.4.0" }
-dm-core = { path = "crates/dm-core", version = "0.4.0" }
-dm-net = { path = "crates/dm-net", version = "0.4.0" }
-dm-storage = { path = "crates/dm-storage", version = "0.4.0" }
-dm-db = { path = "crates/dm-db", version = "0.4.0" }
-dm-ipc = { path = "crates/dm-ipc", version = "0.4.0", default-features = false }
-dm-native-host = { path = "crates/dm-native-host", version = "0.4.0" }
-dm-postproc = { path = "crates/dm-postproc", version = "0.4.0" }
-dm-protocols = { path = "crates/dm-protocols", version = "0.4.0" }
+dm-protocol = { path = "crates/dm-protocol", version = "0.4.1" }
+dm-platform = { path = "crates/dm-platform", version = "0.4.1" }
+dm-core = { path = "crates/dm-core", version = "0.4.1" }
+dm-net = { path = "crates/dm-net", version = "0.4.1" }
+dm-storage = { path = "crates/dm-storage", version = "0.4.1" }
+dm-db = { path = "crates/dm-db", version = "0.4.1" }
+dm-ipc = { path = "crates/dm-ipc", version = "0.4.1", default-features = false }
+dm-native-host = { path = "crates/dm-native-host", version = "0.4.1" }
+dm-postproc = { path = "crates/dm-postproc", version = "0.4.1" }
+dm-protocols = { path = "crates/dm-protocols", version = "0.4.1" }
 # Phase 6 M6.6: out-of-process WASM plugin SDK. Reached ONLY through dm-daemon feature `plugins` (default OFF).
-dm-plugins = { path = "crates/dm-plugins", version = "0.4.0", default-features = false }
+dm-plugins = { path = "crates/dm-plugins", version = "0.4.1", default-features = false }
 
 # Pure-Rust Archive Extraction & M4.2 Sidecar/Vault Stack (OD-4.2, OD-4.3 — zero C -sys archive builds, zero ring/openssl)
 bzip2 = "0.6.1"
@@ -255,6 +255,79 @@ opt-level = "s"
 [profile.release.package.suppaftp]
 opt-level = "s"
 [profile.release.package.tracing-subscriber]
+opt-level = "s"
+# Key exchange and login of SSH, the cache of DNS names, the local event stream, and the table of
+# contents of a ZIP file: once for each connection or file. The data itself goes through other crates.
+[profile.release.package.crypto-bigint]
+opt-level = "s"
+[profile.release.package.crypto-primes]
+opt-level = "s"
+[profile.release.package.ecdsa]
+opt-level = "s"
+[profile.release.package.elliptic-curve]
+opt-level = "s"
+[profile.release.package.ml-kem]
+opt-level = "s"
+[profile.release.package.moka]
+opt-level = "s"
+[profile.release.package.p256]
+opt-level = "s"
+[profile.release.package.p384]
+opt-level = "s"
+[profile.release.package.p521]
+opt-level = "s"
+[profile.release.package.primefield]
+opt-level = "s"
+[profile.release.package.primeorder]
+opt-level = "s"
+[profile.release.package.rsa]
+opt-level = "s"
+[profile.release.package.tokio-tungstenite]
+opt-level = "s"
+[profile.release.package.tungstenite]
+opt-level = "s"
+[profile.release.package.curve25519-dalek]
+opt-level = "s"
+[profile.release.package.hyper-util]
+opt-level = "s"
+[profile.release.package.zip]
+opt-level = "s"
+# Addresses, names, certificates, settings and messages, and the lists of archives and torrents.
+[profile.release.package.chardetng]
+opt-level = "s"
+[profile.release.package.dm-core]
+opt-level = "s"
+[profile.release.package.dm-platform]
+opt-level = "s"
+[profile.release.package.encoding_rs]
+opt-level = "s"
+[profile.release.package.fast-socks5]
+opt-level = "s"
+[profile.release.package.idna]
+opt-level = "s"
+[profile.release.package.librqbit-bencode]
+opt-level = "s"
+[profile.release.package.librqbit-core]
+opt-level = "s"
+[profile.release.package.librqbit-peer-protocol]
+opt-level = "s"
+[profile.release.package.pkcs5]
+opt-level = "s"
+[profile.release.package.rustls-webpki]
+opt-level = "s"
+[profile.release.package.russh-sftp]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.sevenz-rust2]
+opt-level = "s"
+[profile.release.package.ssh-encoding]
+opt-level = "s"
+[profile.release.package.tar]
+opt-level = "s"
+[profile.release.package.tower]
+opt-level = "s"
+[profile.release.package.url]
 opt-level = "s"
 
 # Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite

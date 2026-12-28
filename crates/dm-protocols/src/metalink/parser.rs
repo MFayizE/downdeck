@@ -2,7 +2,7 @@
 //! built strictly on `roxmltree 0.21.3` with zero DTD/external entity resolution.
 
 use std::collections::HashMap;
-use std::io::Read as _;
+use std::io::Read;
 use std::path::{Component, Path};
 
 use aws_lc_rs::digest::{Context as AwsCtx, SHA1_FOR_LEGACY_USE_ONLY, digest as aws_digest};
@@ -118,7 +118,11 @@ impl MetalinkHashAlgo {
 
     /// Streams a file in `256 KiB` chunks and returns its lowercase hex digest.
     pub fn compute_file_hex(self, path: &Path) -> Result<String, std::io::Error> {
-        let mut file = std::fs::File::open(path)?;
+        self.compute_reader_hex(std::fs::File::open(path)?)
+    }
+
+    /// As [`Self::compute_file_hex`], for what `file` gives.
+    pub(crate) fn compute_reader_hex(self, mut file: impl Read) -> Result<String, std::io::Error> {
         let mut buf = vec![0u8; STREAM_BUF_BYTES];
         match self {
             Self::Sha512 => {

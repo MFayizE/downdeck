@@ -162,7 +162,8 @@ fn main() {
     let worker_threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
-        .max_blocking_threads(8)
+        // They end when they are idle. A drive that does not answer can hold some for minutes.
+        .max_blocking_threads(64)
         .enable_all()
         .build()
     {

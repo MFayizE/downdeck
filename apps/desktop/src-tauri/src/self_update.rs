@@ -31,6 +31,10 @@ const FOLDER: &str = "updates";
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 const LIST_TIME: Duration = Duration::from_secs(20);
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// The update gives up when nothing has arrived for so long.
+const STANDS_STILL: Duration = Duration::from_secs(600);
+/// So many questions to the background program may fail one after the other.
+const MAX_FAILED_LOOKS: u32 = 20;
 /// So long the window shows that Downdeck starts again.
 const LAST_WORDS: Duration = Duration::from_millis(1_500);
 
@@ -307,13 +311,27 @@ async fn load(sup: &Supervisor, folder: &Path, wanted: Wanted) -> Result<PathBuf
         .await?
         .id;
     let started = Instant::now();
+    let (mut last_bytes, mut moved_at, mut failed_looks) = (0, Instant::now(), 0);
     let result = loop {
-        let found = with_client(sup, |c| {
+        let looked = with_client(sup, |c| {
             let id = id.clone();
             async move { c.get_download(&id).await }
         })
-        .await?
-        .summary;
+        .await;
+        let found = match looked {
+            Ok(detail) => detail.summary,
+            Err(error) if failed_looks >= MAX_FAILED_LOOKS => break Err(error),
+            Err(_) => {
+                failed_looks += 1;
+                tokio::time::sleep(LOOK_EVERY).await;
+                continue;
+            }
+        };
+        failed_looks = 0;
+        if found.downloaded_bytes != last_bytes {
+            last_bytes = found.downloaded_bytes;
+            moved_at = Instant::now();
+        }
         match found.state {
             DownloadState::Completed => {
                 break found
@@ -325,9 +343,22 @@ async fn load(sup: &Supervisor, folder: &Path, wanted: Wanted) -> Result<PathBuf
             DownloadState::Failed if found.error_code == Some(ErrorCode::NotFound) => {
                 break Err(failed(NO_FILE));
             }
-            DownloadState::Failed => {
+            DownloadState::Failed | DownloadState::AwaitingRefresh => {
                 break Err(failed(
                     "The update could not be loaded. Try it again later.",
+                ));
+            }
+            DownloadState::Queued
+                if found.error_code.is_none()
+                    && wanted.patience.is_some_and(|time| started.elapsed() > time) =>
+            {
+                break Err(failed(
+                    "Other downloads run now. Update when one of them is done, or pause one.",
+                ));
+            }
+            _ if moved_at.elapsed() > STANDS_STILL => {
+                break Err(failed(
+                    "Nothing of the update has arrived for ten minutes. Try it again later.",
                 ));
             }
             _ if wanted.patience.is_some_and(|time| started.elapsed() > time) => {

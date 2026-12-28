@@ -498,6 +498,8 @@
         {#each liveRows as { row, index } (row.id)}
           {@const selected = isRowSelected(selection, row.id)}
           {@const reason = reasonOf(row)}
+          {@const noData = work.stalls.note(row)}
+          {@const moves = row.state === "Running" && !work.stalls.isStill(row)}
           {@const source = reason || rowHeight < TWO_LINES_PX ? "" : sourceOf(row)}
           <div
             id={`dl-row-${row.id}`}
@@ -545,7 +547,9 @@
                   <Icon name={fileIcon(row)} size={16} />
                   <span class="name">
                     <span class="ellipsis">{row.filename}</span>
-                    {#if reason}
+                    {#if noData}
+                      <span class="ellipsis below warning">{noData}</span>
+                    {:else if reason}
                       <span class="ellipsis below" title={row.errorMessage ?? reason}>{reason}</span>
                     {:else if source}
                       <span class="ellipsis below">{source}</span>
@@ -575,9 +579,9 @@
                   {row.totalBytes === null ? "" : formatBytes(row.totalBytes)}
                 </div>
               {:else if col.id === "speed"}
-                <div class="td num" role="gridcell">{row.state === "Running" && row.speedBps ? formatSpeed(row.speedBps) : ""}</div>
+                <div class="td num" role="gridcell">{moves && row.speedBps ? formatSpeed(row.speedBps) : ""}</div>
               {:else if col.id === "eta"}
-                <div class="td num" role="gridcell">{row.state !== "Running" || row.etaSecs == null ? "" : formatEta(row.etaSecs)}</div>
+                <div class="td num" role="gridcell">{!moves || row.etaSecs == null ? "" : formatEta(row.etaSecs)}</div>
               {:else if col.id === "protocol"}
                 <div class="td" role="gridcell">{row.protocol ? formatProtocol(row.protocol) : ""}</div>
               {:else if col.id === "status"}
@@ -767,6 +771,9 @@
   }
   .selected .below {
     color: var(--text-secondary);
+  }
+  .below.warning {
+    color: var(--status-warning);
   }
   .quick {
     display: none;

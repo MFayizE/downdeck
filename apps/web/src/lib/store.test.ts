@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, ApiError } from "./api";
 import { applyEvent, matchesFilter, toRow, Workspace } from "./store.svelte";
 import type { DownloadSummary, Row } from "./types";
 
@@ -102,5 +102,99 @@ describe("counts", () => {
     expect([store.count("active"), store.count("paused"), store.count("all")]).toEqual([0, 2, 2]);
     expect(stats).toHaveBeenCalledTimes(asked);
     store.stop();
+  });
+});
+
+describe("the list", () => {
+  class Socket {
+    static last: Socket;
+    onopen: () => void = () => {};
+    onmessage: (message: { data: string }) => void = () => {};
+    constructor() {
+      Socket.last = this;
+    }
+    close() {}
+  }
+  const tell = (event: object) => Socket.last.onmessage({ data: JSON.stringify(event) });
+  const progress = (downloaded_bytes: number, speed_bps: number) =>
+    tell({ type: "ProgressBatch", seq: 1, ts_ms: 1, global_bps: speed_bps, items: [{ id: "a", downloaded_bytes, speed_bps }] });
+  const list = vi.fn();
+  let stats: object;
+  let store: Workspace;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", Socket);
+    stats = { counts_by_state: { Running: 1 }, counts_by_category: {}, global_bps: 0, active: 1, queued: 0 };
+    list.mockReset().mockResolvedValue({ items: [summary("a", { downloaded_bytes: 540, total_bytes: 1000 })] });
+    vi.spyOn(api, "list").mockImplementation(list);
+    vi.spyOn(api, "stats").mockImplementation(async () => structuredClone(stats) as never);
+    store = new Workspace();
+    store.start("control");
+    Socket.last.onopen();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  afterEach(() => {
+    store.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const note = () => store.stalls.note(store.rows[0]!);
+
+  it("knows which download gets no data, with and without news about it", async () => {
+    progress(541, 5000);
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(2000);
+      progress(541, 0);
+    }
+    expect(note()).toBe("No data for 12 s");
+    tell({ type: "RuleApplied", id: "a" });
+    expect(note()).toBe("No data for 12 s");
+    progress(600, 5000);
+    expect(note()).toBe("");
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(note()).toBe("No data for 1 min");
+    expect(store.globalBps).toBe(0);
+    tell({ type: "StateChanged", id: "a", from: "Running", to: "Paused", ts_ms: 1 });
+    tell({ type: "StateChanged", id: "a", from: "Paused", to: "Running", ts_ms: 1 });
+    expect(note()).toBe("");
+  });
+
+  it("does not blame the server while the schedule holds everything", async () => {
+    stats = { ...stats, effective_max_bps: 0 };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(note()).toBe("");
+    expect(store.stalls.isStill(store.rows[0]!)).toBe(true);
+  });
+
+  it("is read again when the page is seen again, and when the network is back", async () => {
+    list.mockClear();
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(list).not.toHaveBeenCalled();
+    seen.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(list).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("online"));
+    expect(list).toHaveBeenCalledTimes(2);
+    store.stop();
+    window.dispatchEvent(new Event("online"));
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("is read again by itself after no answer", async () => {
+    list.mockRejectedValueOnce(new ApiError(0, "TIMEOUT", "The server did not answer in time."));
+    await store.resync();
+    expect(store.loadError).toContain("in time");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.loadError).toBeNull();
+  });
+
+  it("ignores an event that it does not know", () => {
+    const before = store.rows;
+    for (const event of [{ type: "Heartbeat" }, { type: "SomethingNew", id: "a" }]) tell(event);
+    expect(store.rows).toBe(before);
   });
 });

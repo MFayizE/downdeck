@@ -44,6 +44,11 @@ impl SavePrompt {
         self.with(|lists| lists.open.clone())
     }
 
+    #[must_use]
+    pub fn holds(&self, id: &str) -> bool {
+        self.with(|lists| lists.open.iter().any(|open| open == id))
+    }
+
     fn add(&self, id: &str) {
         self.with(|lists| lists.open.push(id.to_owned()));
     }

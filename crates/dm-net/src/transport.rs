@@ -32,6 +32,9 @@ use crate::redirect::{
     same_origin, validate_request_url,
 };
 
+/// How long a stored login may take, with a question of the system to the user.
+const LOGIN_WAIT: Duration = Duration::from_mins(2);
+
 /// Request parameters for [`SecureHttpTransport::post_json`].
 #[derive(Debug, Clone)]
 pub struct JsonPostRequest {
@@ -188,7 +191,13 @@ impl SecureHttpTransport {
     /// Hot-updates the active NIC binding & fail-closed VPN kill-switch policy.
     pub fn set_network_binding(&self, policy: NetworkBindingPolicy) {
         if let Ok(mut g) = self.binding_policy.write() {
+            if *g == policy {
+                return;
+            }
             *g = policy;
+        }
+        if let Err(error) = self.h1_h2.forget_connections() {
+            tracing::warn!(%error, "connections from before the change of the adapter stay");
         }
     }
 
@@ -485,7 +494,7 @@ impl SecureHttpTransport {
         cancel: CancellationToken,
     ) -> Result<ProbeResponse, NetError> {
         let started = Instant::now();
-        let (final_url, raw) = self
+        let head = self
             .send_with_redirects(
                 Method::HEAD,
                 &req.url,
@@ -498,16 +507,22 @@ impl SecureHttpTransport {
                 req.http3_mode,
                 cancel.clone(),
             )
-            .await?;
+            .await;
+        let answered = match head {
+            // Some servers never answer `HEAD`, or close the connection.
+            Err(NetError::Timeout(_) | NetError::Transport(_)) => None,
+            head => Some(head?),
+        };
 
         // A busy server is not asked a second time at once.
-        let refused = raw.status.is_client_error() || raw.status.is_server_error();
-        if refused
-            && !matches!(
-                raw.status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            )
-        {
+        let refused = |status: StatusCode| {
+            (status.is_client_error() || status.is_server_error())
+                && !matches!(
+                    status,
+                    StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+                )
+        };
+        let Some((final_url, raw)) = answered.filter(|(_, raw)| !refused(raw.status)) else {
             let (fallback_url, fallback_raw) = self
                 .send_with_redirects(
                     Method::GET,
@@ -523,7 +538,7 @@ impl SecureHttpTransport {
                 )
                 .await?;
             return build_probe_response(fallback_url, &fallback_raw, started);
-        }
+        };
 
         build_probe_response(final_url, &raw, started)
     }
@@ -534,6 +549,7 @@ impl SecureHttpTransport {
         req: RangeRequest,
         cancel: CancellationToken,
     ) -> Result<Box<dyn ByteChunkStream>, NetError> {
+        let asked_start = req.range.map(|(start, _)| start);
         let (_final_url, raw) = self
             .send_with_redirects(
                 Method::GET,
@@ -550,6 +566,21 @@ impl SecureHttpTransport {
             .await?;
 
         classify_status(raw.status, &raw.headers)?;
+        // Bytes of another place would end up in the file without a word.
+        if raw.status == StatusCode::PARTIAL_CONTENT
+            && let Some(asked) = asked_start
+            && let Some(sent) = raw
+                .headers
+                .get(http::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range)
+            && sent.start != asked
+        {
+            return Err(NetError::Transport(format!(
+                "the server sent the file from byte {} and not from byte {asked}",
+                sent.start
+            )));
+        }
         Ok(raw.body)
     }
 
@@ -724,7 +755,12 @@ impl SecureHttpTransport {
         if known.is_some() {
             logins.refused(&site);
         }
-        let Some(login) = logins.answer(request, &challenges).await else {
+        // Some systems ask the user before they give a login out, and the user may be away.
+        let answer = tokio::time::timeout(LOGIN_WAIT, logins.answer(request, &challenges));
+        let Some(answer) = cancel.run_until_cancelled(answer).await else {
+            return Err(NetError::Cancelled);
+        };
+        let Some(login) = answer.unwrap_or_default() else {
             return Err(NetError::LoginNeeded { site });
         };
         let headers = with(login);

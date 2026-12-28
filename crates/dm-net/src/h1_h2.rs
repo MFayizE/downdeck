@@ -15,7 +15,7 @@ use http_body_util::{BodyExt as _, Empty, Full};
 use hyper::body::Incoming;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::{Client, ResponseFuture};
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -24,6 +24,7 @@ use crate::connector::{
     ConnectorError, SecureRawConnector, TlsRootPolicy, build_rustls_client_config,
     enforce_binding_policy,
 };
+use crate::floor::ProgressFloor;
 use crate::headers::enforce_response_header_bounds;
 use crate::proxy::proxy_basic_auth_header;
 use crate::redirect::referrer_for;
@@ -31,6 +32,7 @@ use crate::ssrf::is_own_network;
 
 /// Default time-to-first-byte (response header) timeout (`20 s`).
 pub const DEFAULT_TTFB_TIMEOUT: Duration = Duration::from_secs(20);
+const H2_STREAM_WINDOW: u32 = 2 * 1024 * 1024;
 /// Default idle read-stall timeout between body chunks (`15 s`).
 pub const DEFAULT_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -98,8 +100,8 @@ pub struct HyperH1H2Driver {
     roots: TlsRootPolicy,
     timeouts: NetworkTimeouts,
     binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
-    direct: Clients,
-    /// Shared by all clones.
+    /// Shared by all clones, like the next one.
+    direct: Arc<RwLock<Clients>>,
     default_proxy: Arc<RwLock<Option<DefaultProxy>>>,
 }
 
@@ -116,7 +118,7 @@ impl HyperH1H2Driver {
             roots,
             timeouts,
             binding_policy,
-            direct,
+            direct: Arc::new(RwLock::new(direct)),
             default_proxy: Arc::default(),
         })
     }
@@ -141,6 +143,24 @@ impl HyperH1H2Driver {
             .unwrap_or_else(PoisonError::into_inner);
         *slot = new;
         Ok(())
+    }
+
+    /// New connections for new requests: the old ones go through the network adapter from before.
+    pub(crate) fn forget_connections(&self) -> Result<(), NetError> {
+        let new = build_clients(
+            &self.resolver,
+            None,
+            &self.roots,
+            self.timeouts,
+            &self.binding_policy,
+        )?;
+        *self.direct.write().unwrap_or_else(PoisonError::into_inner) = new;
+        self.set_default_proxy(self.proxy().map(|proxy| (*proxy).clone()))
+    }
+
+    fn direct(&self) -> Clients {
+        let clients = self.direct.read().unwrap_or_else(PoisonError::into_inner);
+        clients.clone()
     }
 
     pub(crate) fn proxy(&self) -> Option<Arc<ProxySpec>> {
@@ -269,7 +289,7 @@ impl HyperH1H2Driver {
                     .await
                     .map_err(|e| map_hyper_client_error(&e))
             } else {
-                self.direct
+                self.direct()
                     .request(req, allow_private_network)
                     .await
                     .map_err(|e| map_hyper_client_error(&e))
@@ -307,6 +327,7 @@ impl HyperH1H2Driver {
             status_code: status.as_u16(),
             content_length,
             idle_timeout: self.timeouts.idle_read,
+            floor: ProgressFloor::default(),
             cancel,
         });
 
@@ -436,6 +457,7 @@ impl HyperH1H2Driver {
             status_code: status.as_u16(),
             content_length,
             idle_timeout: self.timeouts.idle_read,
+            floor: ProgressFloor::default(),
             cancel,
         });
 
@@ -500,8 +522,19 @@ fn build_hyper_client(
         .wrap_connector(raw_connector);
 
     Ok(Client::builder(TokioExecutor::new())
+        .timer(TokioTimer::new())
+        .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(16)
+        // After a change of the network a connection can be dead without a word. Every request
+        // that takes it again would wait for its time limit.
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        // Downloads from one server share a connection. Those that wait for a speed limit must
+        // not fill it for the others: 16 of them fit.
+        .http2_initial_stream_window_size(H2_STREAM_WINDOW)
+        .http2_initial_connection_window_size(H2_STREAM_WINDOW * 16)
         .build(https))
 }
 
@@ -629,6 +662,7 @@ struct HyperBodyStream {
     status_code: u16,
     content_length: Option<u64>,
     idle_timeout: Duration,
+    floor: ProgressFloor,
     cancel: CancellationToken,
 }
 
@@ -639,6 +673,7 @@ impl ByteChunkStream for HyperBodyStream {
                 if self.cancel.is_cancelled() {
                     return Some(Err(NetError::Cancelled));
                 }
+                let since = tokio::time::Instant::now();
                 let next_frame = tokio::select! {
                     biased;
                     () = self.cancel.cancelled() => return Some(Err(NetError::Cancelled)),
@@ -658,9 +693,11 @@ impl ByteChunkStream for HyperBodyStream {
                         ))));
                     }
                     Some(Ok(frame)) => {
-                        if let Ok(data) = frame.into_data()
-                            && !data.is_empty()
-                        {
+                        let data = frame.into_data().unwrap_or_default();
+                        if let Err(err) = self.floor.passed(since, data.len()) {
+                            return Some(Err(err));
+                        }
+                        if !data.is_empty() {
                             return Some(Ok(data));
                         }
                     }

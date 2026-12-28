@@ -136,7 +136,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
 
   // Live WSS on the same origin, authenticated by the cookie.
   await expect.poll(() => sockets.length, { timeout: 15_000 }).toBeGreaterThan(0);
-  expect(sockets[0].url()).toBe(`${PAGE.replace("https:", "wss:")}v1/events?interval_ms=250`);
+  expect(sockets[0].url()).toBe(`${PAGE.replace("https:", "wss:")}v1/events?interval_ms=250&heartbeat=true`);
   await expect(page.getByRole("status", { name: /Live updates: live/ })).toBeVisible();
 
   // Add (paused, so the test needs no network).

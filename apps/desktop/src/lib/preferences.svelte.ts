@@ -53,6 +53,9 @@ export class Preferences {
   showProgress = $state(true);
   welcomeSeen = $state(true);
   helpersWanted = $state.raw<string[]>([]);
+  /** The shell could not store a change. It counts until the window closes. */
+  onProblem: (err: unknown) => void = () => {};
+  #stores = true;
 
   load(stored: UiPreferencesView): void {
     Object.assign(this, {
@@ -69,7 +72,14 @@ export class Preferences {
   /** Applies a change at once and stores it. */
   update(patch: UiPreferencesPatch): void {
     Object.assign(this, patch);
-    void api.updateUiPreferences(patch).catch(() => {});
+    void api.updateUiPreferences(patch).then(
+      () => (this.#stores = true),
+      (err: unknown) => {
+        // Once is enough: the width of a column is stored at every step.
+        if (this.#stores) this.onProblem(err);
+        this.#stores = false;
+      },
+    );
   }
 
   toggleDensity(): void {

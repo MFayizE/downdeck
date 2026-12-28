@@ -573,6 +573,19 @@ describe("App shell (M2.3)", () => {
       },
     );
 
+    it("says so when Ctrl+V cannot read the clipboard", async () => {
+      const readText = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+      vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { readText } }));
+      try {
+        render(App);
+        await fireEvent.keyDown(await screen.findByRole("grid"), { key: "v", ctrlKey: true });
+        expect(await screen.findByText("The clipboard could not be read.")).toBeTruthy();
+        expect(screen.queryByRole("dialog")).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("puts all messages into one column", async () => {
       const handlers = new Map<string, (event: { payload: unknown }) => void>();
       listenMock.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {

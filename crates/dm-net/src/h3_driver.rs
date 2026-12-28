@@ -20,6 +20,7 @@ use url::Url;
 
 use crate::connector::{TlsRootPolicy, build_rustls_client_config};
 use crate::dns::resolve_and_validate;
+use crate::floor::ProgressFloor;
 use crate::h1_h2::{NetworkTimeouts, RawHttpResponse};
 use crate::headers::{AltSvcH3, enforce_response_header_bounds};
 use crate::redirect::referrer_for;
@@ -318,43 +319,40 @@ impl QuinnH3Driver {
             .connect_quic(sni_host, udp_port, allow_private_network, &cancel)
             .await?;
 
-        let (mut driver, mut send_request) = h3::client::new(h3_quinn::Connection::new(quinn_conn))
-            .await
-            .map_err(|err| NetError::Transport(format!("H3 session init failed: {err}")))?;
-
-        tokio::spawn(async move {
-            let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
-        });
-
+        let has_body = method != Method::HEAD;
         let req = build_h3_request(method, url, headers, referrer_url, range, if_range)?;
-
-        let mut req_stream = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(NetError::Cancelled),
-            res = tokio::time::timeout(self.timeouts.ttfb, send_request.send_request(req)) => {
-                match res {
-                    Ok(Ok(stream)) => stream,
-                    Ok(Err(err)) => return Err(NetError::Transport(format!("H3 send_request failed: {err}"))),
-                    Err(_) => return Err(NetError::Timeout("H3 send_request timed out".to_owned())),
-                }
-            }
+        // One limit for all of it: each step waits for the server, also those that only send.
+        let answer = async {
+            let failed = |step: &str, err: &dyn std::fmt::Display| {
+                NetError::Transport(format!("H3 {step} failed: {err}"))
+            };
+            let (mut driver, mut send_request) =
+                h3::client::new(h3_quinn::Connection::new(quinn_conn))
+                    .await
+                    .map_err(|err| failed("session init", &err))?;
+            tokio::spawn(async move {
+                let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+            });
+            let mut stream = send_request
+                .send_request(req)
+                .await
+                .map_err(|err| failed("send_request", &err))?;
+            stream
+                .finish()
+                .await
+                .map_err(|err| failed("stream finish", &err))?;
+            let response = stream
+                .recv_response()
+                .await
+                .map_err(|err| failed("recv_response", &err))?;
+            Ok((send_request, stream, response))
         };
-
-        req_stream
-            .finish()
-            .await
-            .map_err(|err| NetError::Transport(format!("H3 stream finish failed: {err}")))?;
-
-        let response = tokio::select! {
+        let (send_request, req_stream, response) = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(NetError::Cancelled),
-            res = tokio::time::timeout(self.timeouts.ttfb, req_stream.recv_response()) => {
-                match res {
-                    Ok(Ok(resp)) => resp,
-                    Ok(Err(err)) => return Err(NetError::Transport(format!("H3 recv_response failed: {err}"))),
-                    Err(_) => return Err(NetError::Timeout("H3 response header (TTFB) timed out".to_owned())),
-                }
-            }
+            res = tokio::time::timeout(self.timeouts.ttfb, answer) => res.map_err(|_| {
+                NetError::Timeout("H3 response header (TTFB) timed out".to_owned())
+            })??,
         };
 
         let status = response.status();
@@ -372,7 +370,10 @@ impl QuinnH3Driver {
             _send_request: send_request,
             status_code: status.as_u16(),
             content_length,
+            missing: content_length.filter(|_| has_body),
             idle_timeout: self.timeouts.idle_read,
+            floor: ProgressFloor::default(),
+            breaker: (self.clone(), host.to_owned(), udp_port),
             cancel,
         });
 
@@ -438,8 +439,16 @@ fn build_h3_request(
 
 fn map_quinn_error(err: &quinn::ConnectionError) -> NetError {
     let msg = err.to_string();
-    let lower = msg.to_ascii_lowercase();
-    if lower.contains("certificate") || lower.contains("crypto") || lower.contains("tls") {
+    // Only what we found wrong with the certificate. Any other refusal, such as "no HTTP/3 here",
+    // is a reason to take HTTP/2, which checks the certificate again.
+    if let quinn::ConnectionError::TransportError(own) = err
+        && matches!(
+            u64::from(own.code).checked_sub(0x100),
+            // The TLS alerts bad, unsupported, revoked, expired, unknown and of an unknown issuer,
+            // a wrong signature, and a bad answer about the revocation.
+            Some(42..=46 | 48 | 51 | 113)
+        )
+    {
         return NetError::Tls(msg);
     }
     if matches!(err, quinn::ConnectionError::TimedOut) {
@@ -454,42 +463,75 @@ struct H3BodyStream {
     _send_request: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     status_code: u16,
     content_length: Option<u64>,
+    /// What still has to come, when the size is known.
+    missing: Option<u64>,
     idle_timeout: Duration,
+    floor: ProgressFloor,
+    /// For which server HTTP/3 stays off when the body breaks. The start of an answer can come
+    /// through where the rest does not, and every new try would take HTTP/3 again.
+    breaker: (QuinnH3Driver, String, u16),
     cancel: CancellationToken,
+}
+
+impl H3BodyStream {
+    async fn read(&mut self) -> Option<Result<Bytes, NetError>> {
+        loop {
+            if self.cancel.is_cancelled() {
+                return Some(Err(NetError::Cancelled));
+            }
+            let since = tokio::time::Instant::now();
+            let res = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Some(Err(NetError::Cancelled)),
+                chunk = tokio::time::timeout(self.idle_timeout, self.stream.recv_data()) => {
+                    match chunk {
+                        Ok(inner) => inner,
+                        Err(_) => return Some(Err(NetError::Timeout("H3 idle read timeout".to_owned()))),
+                    }
+                }
+            };
+            match res {
+                Ok(None) => {
+                    // `h3` does not compare the length itself.
+                    let missing = self.missing.filter(|bytes| *bytes > 0)?;
+                    return Some(Err(NetError::Transport(format!(
+                        "H3 body ended {missing} bytes too early"
+                    ))));
+                }
+                Ok(Some(mut buf)) => {
+                    let bytes = buf.copy_to_bytes(buf.remaining());
+                    if let Err(err) = self.floor.passed(since, bytes.len()) {
+                        return Some(Err(err));
+                    }
+                    if let Some(missing) = &mut self.missing {
+                        *missing = missing.saturating_sub(bytes.len() as u64);
+                    }
+                    if !bytes.is_empty() {
+                        return Some(Ok(bytes));
+                    }
+                }
+                Err(err) => {
+                    return Some(Err(NetError::Transport(format!(
+                        "H3 body read error: {err}"
+                    ))));
+                }
+            }
+        }
+    }
 }
 
 impl ByteChunkStream for H3BodyStream {
     fn next_chunk(&mut self) -> BoxFuture<'_, Option<Result<Bytes, NetError>>> {
         Box::pin(async move {
-            loop {
-                if self.cancel.is_cancelled() {
-                    return Some(Err(NetError::Cancelled));
-                }
-                let res = tokio::select! {
-                    biased;
-                    () = self.cancel.cancelled() => return Some(Err(NetError::Cancelled)),
-                    chunk = tokio::time::timeout(self.idle_timeout, self.stream.recv_data()) => {
-                        match chunk {
-                            Ok(inner) => inner,
-                            Err(_) => return Some(Err(NetError::Timeout("H3 idle read timeout".to_owned()))),
-                        }
-                    }
-                };
-                match res {
-                    Ok(None) => return None,
-                    Ok(Some(mut buf)) => {
-                        let bytes = buf.copy_to_bytes(buf.remaining());
-                        if !bytes.is_empty() {
-                            return Some(Ok(bytes));
-                        }
-                    }
-                    Err(err) => {
-                        return Some(Err(NetError::Transport(format!(
-                            "H3 body read error: {err}"
-                        ))));
-                    }
-                }
+            let chunk = self.read().await;
+            if let Some(Err(err)) = &chunk
+                && !matches!(err, NetError::Cancelled)
+            {
+                let (driver, host, port) = &self.breaker;
+                tracing::warn!(host, port, error = %err, "HTTP/3 broke off; HTTP/2 or HTTP/1.1 for the next 30 min");
+                driver.trip_circuit_breaker(host, *port);
             }
+            chunk
         })
     }
 

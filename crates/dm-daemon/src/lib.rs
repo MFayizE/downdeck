@@ -199,8 +199,13 @@ impl DaemonRuntime {
         let _kill_watcher = protocols_api::spawn_vpn_kill_switch_watcher(
             transport,
             shutdown.clone(),
-            Arc::new(move |reason| {
-                mgr_kill.pause_active_for_kill_switch(&reason);
+            Arc::new(move |reason| match reason {
+                Some(reason) => mgr_kill.pause_active_for_kill_switch(&reason),
+                None if mgr_kill.vpn_is_down() => {
+                    let manager = Arc::clone(&mgr_kill);
+                    tokio::spawn(async move { manager.vpn_is_back().await });
+                }
+                None => {}
             }),
         );
 

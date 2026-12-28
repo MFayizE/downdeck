@@ -6,15 +6,18 @@
   import { fileIcon, isTorrent } from "./fileKind";
   import { formatBytes, formatEta, formatSpeed, shortReason } from "./format";
   import { narrow } from "./media";
+  import type { Stalls } from "./stalls.svelte";
   import StatusCell from "./StatusCell.svelte";
   import type { Row } from "./types";
 
   let {
     rows,
     selectedId,
+    stalls,
     onSelect,
   }: {
     rows: readonly Row[];
+    stalls: Pick<Stalls, "isStill" | "note">;
     selectedId: string | null;
     onSelect: (row: Row) => void;
   } = $props();
@@ -60,10 +63,11 @@
     return URL.canParse(row.original_url) ? new URL(row.original_url).host : row.original_url;
   }
 
+  const moves = (row: Row) => row.state === "Running" && !stalls.isStill(row);
   const speed = (row: Row) =>
-    row.state === "Running" && row.speed_bps > 0 ? formatSpeed(row.speed_bps) : "";
+    moves(row) && row.speed_bps > 0 ? formatSpeed(row.speed_bps) : "";
   const timeLeft = (row: Row) =>
-    row.state === "Running" && row.eta_secs !== null ? formatEta(row.eta_secs) : "";
+    moves(row) && row.eta_secs !== null ? formatEta(row.eta_secs) : "";
 
   /** A row leaves the document when it is scrolled away, and would take the keyboard focus with it. */
   function select(row: Row) {
@@ -116,6 +120,7 @@
       {#each $virtualizer.getVirtualItems() as v (v.key)}
         {@const row = rows[v.index]}
         {#if row}
+          {@const noData = stalls.note(row)}
           <div
             class="row"
             class:selected={row.id === selectedId}
@@ -139,7 +144,7 @@
               />
               <span class="lines">
                 <span class="ellipsis">{row.filename}</span>
-                <span class="below ellipsis">{below(row)}</span>
+                <span class="below ellipsis" class:warning={noData}>{noData || below(row)}</span>
               </span>
             </span>
             <span class="status" role="gridcell"><StatusCell {row} /></span>
@@ -245,6 +250,9 @@
   .selected .below {
     color: var(--text-secondary);
   }
+  .below.warning {
+    color: var(--status-warning);
+  }
   /* Beside the details there is no room for every column. The details have the rest. */
   @container table (max-width: 700px) {
     .head,
@@ -277,7 +285,7 @@
       grid-area: speed;
       min-width: 72px;
     }
-    .below {
+    .below:not(.warning) {
       display: none;
     }
     /* The names of the columns stay for screen readers. */

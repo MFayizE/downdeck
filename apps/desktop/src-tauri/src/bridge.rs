@@ -599,8 +599,11 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 _ => None,
             };
             // From running to running: it only goes on in another folder.
-            let moved =
-                matches!(event, DiscreteEventView::StateChanged { from, to, .. } if from == to);
+            let moved = matches!(
+                event,
+                DiscreteEventView::StateChanged { from, to, .. }
+                    if from == to && *to != DownloadState::Cancelled
+            );
             if let Some((id, to)) = state_update.filter(|_| !moved) {
                 crate::arrival::on_state(&self.app, id, to);
             }
@@ -791,6 +794,7 @@ pub async fn run_bridge_loop<S, K>(
 {
     let mut backoff = INITIAL_BACKOFF;
     let mut coalescer = ProgressCoalescer::default();
+    let mut list_backoff = INITIAL_BACKOFF;
 
     loop {
         let interval_ms = *interval_rx.borrow_and_update();
@@ -799,9 +803,6 @@ pub async fn run_bridge_loop<S, K>(
                 backoff = INITIAL_BACKOFF;
                 // On every (re)connect, discard stale progress and perform one windowed resync.
                 coalescer.clear();
-                if let Ok(payload) = source.fetch_resync().await {
-                    sink.emit_resync(&payload);
-                }
                 s
             }
             Err(err) => {
@@ -822,6 +823,8 @@ pub async fn run_bridge_loop<S, K>(
             }
         };
 
+        // Also set when the list could not be read: the window would show old rows until the next change.
+        let mut list_again = Some(tokio::time::Instant::now());
         let mut flush_tick = tokio::time::interval(flush_every);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         flush_tick.tick().await;
@@ -829,6 +832,8 @@ pub async fn run_bridge_loop<S, K>(
         let mut disconnected_reason: Option<String> = None;
         loop {
             tokio::select! {
+                // The list comes before the events that arrived after it.
+                biased;
                 changed = interval_rx.changed() => {
                     if changed.is_err() {
                         return;
@@ -838,8 +843,21 @@ pub async fn run_bridge_loop<S, K>(
                 }
                 () = resync_notify.notified() => {
                     coalescer.clear();
+                    list_again = Some(tokio::time::Instant::now());
+                }
+                () = async {
+                    match list_again {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
                     if let Ok(payload) = source.fetch_resync().await {
                         sink.emit_resync(&payload);
+                        list_again = None;
+                        list_backoff = INITIAL_BACKOFF;
+                    } else {
+                        list_again = Some(tokio::time::Instant::now() + list_backoff);
+                        list_backoff = next_backoff(list_backoff);
                     }
                 }
                 _ = flush_tick.tick() => {
@@ -858,9 +876,7 @@ pub async fn run_bridge_loop<S, K>(
                         }
                         Ok(Some(DownloadEvent::Lagged { .. })) => {
                             coalescer.clear();
-                            if let Ok(payload) = source.fetch_resync().await {
-                                sink.emit_resync(&payload);
-                            }
+                            list_again = Some(tokio::time::Instant::now());
                         }
                         Ok(Some(other)) => {
                             if let Some(view) = to_discrete_view(other) {
@@ -1038,6 +1054,8 @@ mod tests {
     struct FakeSource {
         streams: Mutex<Vec<FakeEventRx>>,
         resync_calls: AtomicUsize,
+        /// So many looks at the list fail first.
+        failing: AtomicUsize,
         intervals: Mutex<Vec<u64>>,
     }
     impl BridgeSource for FakeSource {
@@ -1058,8 +1076,12 @@ mod tests {
         fn fetch_resync(
             &self,
         ) -> Pin<Box<dyn Future<Output = Result<ResyncPayload, IpcError>> + Send + '_>> {
-            self.resync_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async {
+            let call = self.resync_calls.fetch_add(1, Ordering::SeqCst);
+            let fails = call < self.failing.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if fails {
+                    return Err(IpcError::Protocol("busy".into()));
+                }
                 Ok(ResyncPayload {
                     items: Vec::new(),
                     next_cursor: None,
@@ -1092,11 +1114,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_list_is_read_again_when_the_first_look_fails() {
+        let (_tx, rx) = mpsc::channel(16);
+        let source = Arc::new(FakeSource {
+            streams: Mutex::new(vec![rx]),
+            resync_calls: AtomicUsize::new(0),
+            failing: AtomicUsize::new(2),
+            intervals: Mutex::new(Vec::new()),
+        });
+        let sink = Arc::new(FakeSink::default());
+        let (_itx, irx) = watch::channel(ACTIVE_INTERVAL_MS);
+        let task = tokio::spawn(run_bridge_loop(
+            Arc::clone(&source),
+            Arc::clone(&sink),
+            irx,
+            Arc::new(Notify::new()),
+            Duration::from_millis(80),
+        ));
+        for _ in 0..400 {
+            if sink.resyncs.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(sink.resyncs.load(Ordering::SeqCst), 1);
+        assert_eq!(source.resync_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(sink.disconnects.load(Ordering::SeqCst), 0);
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn bridge_coalesces_handles_lagged_with_single_resync_and_reports_disconnect() {
         let (tx1, rx1) = mpsc::channel(16);
         let source = Arc::new(FakeSource {
             streams: Mutex::new(vec![rx1]),
             resync_calls: AtomicUsize::new(0),
+            failing: AtomicUsize::new(0),
             intervals: Mutex::new(Vec::new()),
         });
         let sink = Arc::new(FakeSink::default());

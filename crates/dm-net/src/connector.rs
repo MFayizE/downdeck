@@ -152,7 +152,11 @@ pub fn enforce_binding_policy(
     Ok(policy.bind_interface.clone())
 }
 
-/// Dials the first reachable address in `addrs` sequentially using `dial_tcp_tuned`.
+/// How long an address has for itself before the next one is tried beside it.
+const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
+
+/// Dials the addresses in `addrs` in their order, each a little after the one before, and takes
+/// the first connection. An address that never answers would otherwise use up the time of all.
 ///
 /// `addrs` must already be SSRF-validated (see `resolve_and_validate`); dual-stack hosts fall
 /// back to the next validated address when the first one is unreachable (e.g. no IPv6 route).
@@ -162,10 +166,23 @@ pub async fn dial_first_available(
     connect_timeout: Duration,
 ) -> Result<TcpStream, NetError> {
     let mut last_err = None;
-    for &addr in addrs {
-        match dial_tcp_tuned(addr, nic, connect_timeout).await {
-            Ok(stream) => return Ok(stream),
-            Err(err) => last_err = Some(err),
+    let mut left = addrs.iter().copied();
+    // Dropping it ends the attempts that are still running.
+    let mut dials = tokio::task::JoinSet::new();
+    loop {
+        if let Some(addr) = left.next() {
+            let nic = nic.cloned();
+            dials.spawn(async move { dial_tcp_tuned(addr, nic.as_ref(), connect_timeout).await });
+        }
+        let more = left.len() > 0;
+        tokio::select! {
+            dialed = dials.join_next() => match dialed {
+                Some(Ok(Ok(stream))) => return Ok(stream),
+                Some(Ok(Err(err))) => last_err = Some(err),
+                Some(Err(err)) => last_err = Some(NetError::Transport(err.to_string())),
+                None => break,
+            },
+            () = tokio::time::sleep(NEXT_ADDRESS_AFTER), if more => {}
         }
     }
     Err(last_err.unwrap_or_else(|| NetError::Transport("no dialable socket addresses".to_owned())))

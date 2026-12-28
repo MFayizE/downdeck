@@ -5,7 +5,9 @@ use std::time::Duration;
 use dm_net::{SecureHttpTransport, TransportConfig};
 use dm_postproc::archive::ExtractRequest;
 use dm_postproc::archive::rar::extract_rar_with_sidecar;
-use dm_postproc::av::{AvConfig, AvEngine, AvProcessRunner, AvVerdict, scan_file_with_runner};
+use dm_postproc::av::{
+    AvConfig, AvEngine, AvProcessRunner, AvVerdict, SystemAvRunner, scan_file_with_runner,
+};
 use dm_postproc::checksum::{MAX_CHECKSUM_BYTES, parse_checksum_document};
 use dm_postproc::hooks::{HookContext, build_hook_args};
 use dm_postproc::media::manifest::{DrmVerdict, ManifestKind, inspect_manifest};
@@ -286,6 +288,24 @@ async fn av_exit_codes_defender_and_clamav_honest_verdicts() {
         .await,
         AvVerdict::Error { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_scan_that_takes_too_long_does_not_cancel_what_comes_after_it() {
+    let (exe, args): (_, &[&str]) = if cfg!(windows) {
+        ("ping", &["-n", "30", "127.0.0.1"])
+    } else {
+        ("sleep", &["30"])
+    };
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let cancel = CancellationToken::new();
+    let started = std::time::Instant::now();
+    let limit = Duration::from_millis(300);
+    let scan = SystemAvRunner.run(Path::new(exe), &args, limit, cancel.clone());
+    let error = scan.await.expect_err("the scan does not end");
+    assert!(error.contains("timed out"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!cancel.is_cancelled());
 }
 
 #[test]

@@ -1,5 +1,4 @@
 use std::path::Path;
-#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -35,6 +34,25 @@ use crate::remote_tls::TlsPolicy;
 /// long-lived by design and is never bounded by this.
 #[cfg(feature = "remote-client")]
 const REMOTE_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Budget for a local request that only reads or gives an order. A background program that hangs
+/// must not hold a window or a command for ever. Work on files and helper programs has none,
+/// because nobody can say how long it takes.
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The orders that the daemon answers at once, or after it has waited a few seconds.
+const SHORT_ORDERS: [&str; 5] = ["/pause", "/resume", "/cancel", "/pause-all", "/resume-all"];
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// The daemon says something at least every [`crate::server::WS_HEARTBEAT`], so a connection that
+/// is silent for longer is dead, for example after the computer slept.
+const SILENCE_LIMIT: Duration = Duration::from_secs(70);
+
+fn local_limit(method: &Method, path_and_query: &str) -> Option<Duration> {
+    let path = path_and_query.split('?').next().unwrap_or_default();
+    let short = *method == Method::GET
+        || path == "/v1/downloads"
+        || SHORT_ORDERS.iter().any(|order| path.ends_with(order));
+    short.then_some(LOCAL_TIMEOUT)
+}
 
 /// Largest HTTP response body the client buffers (a hostile or buggy server cannot exhaust memory).
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -128,6 +146,9 @@ struct BulkActionResponse {
 /// Live WebSocket event stream returned by [`IpcClient::subscribe_events`].
 pub struct EventStream {
     inner: tokio_tungstenite::WebSocketStream<BoxedIo>,
+    last_heard: Instant,
+    /// Whether the daemon has a heartbeat. One before 0.4.1 has none.
+    has_heartbeat: bool,
 }
 
 impl EventStream {
@@ -135,7 +156,19 @@ impl EventStream {
     /// `Ok(None)` cleanly on server shutdown / close frame.
     pub async fn next_event(&mut self) -> Result<Option<DownloadEvent>, IpcError> {
         loop {
-            match self.inner.next().await {
+            let next = if self.has_heartbeat {
+                // Counted from the last message, because callers drop this future and ask again.
+                let deadline = tokio::time::Instant::from_std(self.last_heard + SILENCE_LIMIT);
+                tokio::time::timeout_at(deadline, self.inner.next())
+                    .await
+                    .map_err(|_| {
+                        IpcError::Protocol("the daemon has been silent for too long".to_owned())
+                    })?
+            } else {
+                self.inner.next().await
+            };
+            self.last_heard = Instant::now();
+            match next {
                 None | Some(Ok(Message::Close(_))) => return Ok(None),
                 Some(Ok(Message::Text(text))) => {
                     let evt: DownloadEvent =
@@ -145,8 +178,11 @@ impl EventStream {
                     return Ok(Some(evt));
                 }
                 Some(Ok(
-                    Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_),
-                )) => {}
+                    message @ (Message::Ping(_)
+                    | Message::Pong(_)
+                    | Message::Binary(_)
+                    | Message::Frame(_)),
+                )) => self.has_heartbeat |= matches!(message, Message::Ping(_)),
                 Some(Err(err)) => {
                     return Err(IpcError::Protocol(format!("WebSocket stream error: {err}")));
                 }
@@ -327,6 +363,7 @@ impl IpcClient {
     ) -> Result<(StatusCode, Bytes), IpcError> {
         let stream = self.connect_io().await?;
         let path = self.request_path(path_and_query);
+        let limited = method.clone();
         let exchange = send_http1_over_stream(
             stream,
             self.host_header(),
@@ -341,7 +378,15 @@ impl IpcClient {
             extra_headers,
         );
         match &self.transport {
-            Transport::Local(_) => exchange.await,
+            Transport::Local(_) => match local_limit(&limited, path_and_query) {
+                Some(limit) => tokio::time::timeout(limit, exchange).await.map_err(|_| {
+                    IpcError::Protocol(format!(
+                        "the daemon did not answer within {}s",
+                        limit.as_secs()
+                    ))
+                })?,
+                None => exchange.await,
+            },
             #[cfg(feature = "remote-client")]
             Transport::Remote(_) => tokio::time::timeout(REMOTE_RPC_TIMEOUT, exchange)
                 .await
@@ -1083,10 +1128,16 @@ impl IpcClient {
             .map_err(|err| IpcError::Protocol(format!("invalid auth header: {err}")))?;
         req.headers_mut().insert(AUTHORIZATION, auth_val);
 
-        let (ws_stream, _resp) = tokio_tungstenite::client_async(req, stream)
+        let shake = tokio_tungstenite::client_async(req, stream);
+        let (ws_stream, _resp) = tokio::time::timeout(HANDSHAKE_TIMEOUT, shake)
             .await
+            .map_err(|_| IpcError::Protocol("the daemon did not answer".to_owned()))?
             .map_err(|err| IpcError::Protocol(format!("WS handshake failed: {err}")))?;
-        Ok(EventStream { inner: ws_stream })
+        Ok(EventStream {
+            inner: ws_stream,
+            last_heard: Instant::now(),
+            has_heartbeat: false,
+        })
     }
 }
 
@@ -1191,7 +1242,33 @@ fn check_plugin_id(id: &str) -> Result<(), IpcError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_path_segment_id, validate_sidecar_name, validate_vault_kind};
+    use super::{
+        LOCAL_TIMEOUT, local_limit, validate_path_segment_id, validate_sidecar_name,
+        validate_vault_kind,
+    };
+    use http::Method;
+
+    #[test]
+    fn only_work_without_a_known_length_has_no_time_limit() {
+        for (method, path) in [
+            (Method::GET, "/v1/health"),
+            (Method::GET, "/v1/downloads?limit=200"),
+            (Method::POST, "/v1/downloads"),
+            (Method::POST, "/v1/downloads/0190/pause"),
+            (Method::POST, "/v1/downloads/0190/resume"),
+        ] {
+            assert_eq!(local_limit(&method, path), Some(LOCAL_TIMEOUT), "{path}");
+        }
+        for path in [
+            "/v1/downloads/0190/relink",
+            "/v1/downloads/0190/verify",
+            "/v1/sidecars/yt-dlp/install",
+            "/v1/media/inspect",
+        ] {
+            assert_eq!(local_limit(&Method::POST, path), None, "{path}");
+        }
+        assert_eq!(local_limit(&Method::DELETE, "/v1/downloads/0190"), None);
+    }
 
     #[test]
     fn allowlists_reject_path_traversal_and_unknown_values() {

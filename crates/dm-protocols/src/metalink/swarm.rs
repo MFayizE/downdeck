@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -201,17 +201,58 @@ impl Drop for PartialFileGuard {
     }
 }
 
+/// A file that can no longer be read once the transfer is cancelled. So a hash of many gigabytes
+/// stops early.
+struct UntilCancelled {
+    file: File,
+    cancel: CancellationToken,
+}
+
+impl Read for UntilCancelled {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.file.read(buf)
+    }
+}
+
+/// The digest of the whole file, unless `cancel` comes first.
+async fn hash_file(
+    path: &Path,
+    algo: MetalinkHashAlgo,
+    cancel: &CancellationToken,
+) -> Result<String, SwarmError> {
+    let (path, stop) = (path.to_path_buf(), cancel.clone());
+    let hashed = tokio::task::spawn_blocking(move || {
+        algo.compute_reader_hex(UntilCancelled {
+            file: File::open(path)?,
+            cancel: stop,
+        })
+    })
+    .await;
+    if cancel.is_cancelled() {
+        return Err(SwarmError::Cancelled);
+    }
+    Ok(hashed.map_err(|e| SwarmError::Io(std::io::Error::other(format!("hash task: {e}"))))??)
+}
+
 /// Re-hashes every piece already present in `path`; `true` = piece matches its manifest hash.
+/// Stops early once `cancel` came.
 fn verify_existing_pieces(
     path: &Path,
     algo: MetalinkHashAlgo,
     piece_length: u64,
     total_bytes: u64,
     hashes: &[String],
+    cancel: &CancellationToken,
 ) -> Result<Vec<bool>, std::io::Error> {
     let file = File::open(path)?;
     let mut ok = Vec::with_capacity(hashes.len());
     for (i, expected) in hashes.iter().enumerate() {
+        if cancel.is_cancelled() {
+            break;
+        }
         let start = (i as u64).saturating_mul(piece_length);
         let end = start.saturating_add(piece_length).min(total_bytes);
         let Ok(len) = usize::try_from(end.saturating_sub(start)) else {
@@ -258,16 +299,14 @@ impl MultiMirrorSwarm {
         &self,
         file: &MetalinkFile,
         final_path: &Path,
+        cancel: &CancellationToken,
     ) -> Result<Option<SwarmReport>, SwarmError> {
         let meta = fs::metadata(final_path)?;
         if !meta.is_file() || file.size != Some(meta.len()) {
             return Ok(None);
         }
         let verified = if let Some(full_hash) = &file.preferred_hash {
-            let (path, algo) = (final_path.to_path_buf(), full_hash.algo);
-            let computed = tokio::task::spawn_blocking(move || algo.compute_file_hex(&path))
-                .await
-                .map_err(|e| SwarmError::Io(std::io::Error::other(format!("hash task: {e}"))))??;
+            let computed = hash_file(final_path, full_hash.algo, cancel).await?;
             if !computed.eq_ignore_ascii_case(&full_hash.hex) {
                 return Ok(None);
             }
@@ -304,7 +343,7 @@ impl MultiMirrorSwarm {
         let final_path = prepare_safe_target_path(dest_dir, &validated_name)?;
         if !self.config.overwrite_existing && fs::symlink_metadata(&final_path).is_ok() {
             if self.config.resume
-                && let Some(done) = self.already_complete(file, &final_path).await?
+                && let Some(done) = self.already_complete(file, &final_path, &cancel).await?
             {
                 return Ok(done);
             }
@@ -364,11 +403,8 @@ impl MultiMirrorSwarm {
         let verified_full_hash = if full_hash_already_verified {
             file.preferred_hash.clone()
         } else if let Some(ref full_hash) = file.preferred_hash {
-            let p_clone = part_path.clone();
             let algo = full_hash.algo;
-            let computed = tokio::task::spawn_blocking(move || algo.compute_file_hex(&p_clone))
-                .await
-                .map_err(|e| SwarmError::Io(std::io::Error::other(format!("hash task: {e}"))))??;
+            let computed = hash_file(&part_path, algo, &cancel).await?;
             if !computed.eq_ignore_ascii_case(&full_hash.hex) {
                 guard.discard();
                 return Err(SwarmError::FullFileHashMismatch {
@@ -451,17 +487,21 @@ impl MultiMirrorSwarm {
             .open(part_path)?;
         let mut already_verified = vec![false; pieces.hashes.len()];
         if reuse {
-            let (p, algo, plen, hashes) = (
+            let (p, algo, plen, hashes, stop) = (
                 part_path.to_path_buf(),
                 pieces.algo,
                 pieces.piece_length,
                 pieces.hashes.clone(),
+                cancel.clone(),
             );
             already_verified = tokio::task::spawn_blocking(move || {
-                verify_existing_pieces(&p, algo, plen, total_bytes, &hashes)
+                verify_existing_pieces(&p, algo, plen, total_bytes, &hashes, &stop)
             })
             .await
             .map_err(|e| SwarmError::Io(std::io::Error::other(format!("verify task: {e}"))))??;
+            if cancel.is_cancelled() {
+                return Err(SwarmError::Cancelled);
+            }
         } else {
             dm_platform::prepare_partial_file(&part_file, total_bytes, volume.fs_kind)?;
         }
@@ -762,13 +802,7 @@ impl MultiMirrorSwarm {
             drop(out);
 
             if let Some(ref full_hash) = file.preferred_hash {
-                let p_clone = part_path.to_path_buf();
-                let algo = full_hash.algo;
-                let computed = tokio::task::spawn_blocking(move || algo.compute_file_hex(&p_clone))
-                    .await
-                    .map_err(|e| {
-                        SwarmError::Io(std::io::Error::other(format!("hash task: {e}")))
-                    })??;
+                let computed = hash_file(part_path, full_hash.algo, cancel).await?;
                 if !computed.eq_ignore_ascii_case(&full_hash.hex) {
                     push_unique(poisoned_mirrors, mirror.url.clone());
                     "full-file hash mismatch on mirror".clone_into(&mut last_error);

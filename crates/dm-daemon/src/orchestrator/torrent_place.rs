@@ -7,7 +7,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dm_core::sanitize::SafeDestPath;
@@ -18,6 +17,7 @@ use dm_protocol::v1::{DownloadState, DownloadSummary, EnqueueRequest, EnqueueRes
 use dm_protocols::torrent::{TorrentMetadata, build_layout, parse_torrent_bytes};
 use tracing::info;
 
+use super::running::Ending;
 use super::{DownloadManager, db_to_api_error, watching};
 use crate::protocols_api::{
     NewTorrent, TORRENT_ORIGIN, TorrentChoice, inner_folders, refuse_existing,
@@ -118,12 +118,11 @@ impl DownloadManager {
                 .map_err(|refused| conflict(refused.message))?;
         }
 
-        let run = self.running.lock().ok().and_then(|mut m| m.remove(&row.id));
-        let ran = run.is_some();
-        if let Some(run) = run {
-            run.pause_requested.store(true, Ordering::SeqCst);
-            run.cancel.cancel();
-            if tokio::time::timeout(STOP_LIMIT, run.handle).await.is_err() {
+        let ran = self.is_active(&row.id);
+        if let Some(run) = self.end_run(&row.id, Ending::Pause) {
+            let deadline = tokio::time::Instant::now() + STOP_LIMIT;
+            if !self.has_ended(&row.id, &run, deadline).await {
+                self.park(&row.id).await.map_err(db_to_api_error)?;
                 return Err(conflict(
                     "the torrent still writes to its files, so it was paused and not moved",
                 ));

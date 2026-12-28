@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { backoffSchedule } from "./events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { backoffSchedule, EventsClient } from "./events";
 import { explainLoginError } from "./explain";
 import { parseUrls } from "./parseUrls";
 import { ApiError } from "./api";
@@ -36,5 +36,89 @@ describe("parseUrls", () => {
     const mixed = parseUrls("hello\nhttps://a.test/1");
     expect(mixed.urls).toEqual(["https://a.test/1"]);
     expect(mixed.problem).toContain("“hello” is not a link");
+  });
+});
+
+describe("the live connection", () => {
+  class Socket {
+    static all: Socket[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((m: { data: unknown }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    closed = false;
+    constructor() {
+      Socket.all.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const onEvent = vi.fn();
+  const onResync = vi.fn();
+  const onStatus = vi.fn();
+  let client: EventsClient;
+  const last = () => Socket.all.at(-1)!;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", Socket);
+    Socket.all = [];
+    for (const mock of [onEvent, onResync, onStatus]) mock.mockReset();
+    client = new EventsClient(onEvent, onResync, onStatus);
+    client.start();
+    last().onopen?.();
+  });
+  afterEach(() => {
+    client.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["Heartbeat", "heartbeat", "ServerHeartbeat"])("is made again when the heartbeat stops: %s", (type) => {
+    const old = last();
+    old.onmessage?.({ data: JSON.stringify({ type, ts_ms: 1 }) });
+    expect(onEvent).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(44_000);
+    // Any news are a sign of life.
+    old.onmessage?.({ data: "not even JSON" });
+    vi.advanceTimersByTime(44_000);
+    expect(old.closed).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(old.closed).toBe(true);
+    expect(onStatus).toHaveBeenLastCalledWith("reconnecting");
+    vi.advanceTimersByTime(1000);
+    expect(Socket.all).toHaveLength(2);
+    last().onopen?.();
+    expect(onResync).toHaveBeenCalledTimes(2);
+    // Whether this server has a heartbeat is not known yet.
+    vi.advanceTimersByTime(600_000);
+    expect(Socket.all).toHaveLength(2);
+  });
+
+  it("stays while an older server without a heartbeat has nothing to say", () => {
+    last().onmessage?.({ data: JSON.stringify({ type: "StateChanged", id: "a" }) });
+    vi.advanceTimersByTime(3_600_000);
+    expect(Socket.all).toHaveLength(1);
+  });
+
+  it("does not trip over what it does not know", () => {
+    for (const data of ["null", "7", "[]", '{"a":1}', new ArrayBuffer(2)]) last().onmessage?.({ data });
+    expect(onEvent).not.toHaveBeenCalled();
+    last().onmessage?.({ data: '{"type":"SomethingNew"}' });
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait for the next try when it is woken", () => {
+    for (let i = 0; i < 4; i += 1) {
+      last().onclose?.();
+      if (i < 3) vi.advanceTimersByTime(30_000);
+    }
+    expect(Socket.all).toHaveLength(4);
+    client.wake();
+    expect(Socket.all).toHaveLength(5);
+    // One that is there stays.
+    client.wake();
+    expect(Socket.all).toHaveLength(5);
   });
 });

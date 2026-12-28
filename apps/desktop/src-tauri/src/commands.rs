@@ -2025,19 +2025,30 @@ pub async fn resume_download(
 }
 
 #[tauri::command]
-pub async fn cancel_download(
+pub async fn cancel_download<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: CancelArgs,
 ) -> Result<(), CommandError> {
-    cancel_impl(&state.supervisor, args).await
+    let id = args.id.clone();
+    cancel_impl(&state.supervisor, args).await?;
+    crate::arrival::on_gone(&app, &id);
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_download(
+pub async fn delete_download<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     args: DeleteArgs,
 ) -> Result<(), CommandError> {
-    delete_impl(&state.supervisor, args).await
+    let id = args.id.clone();
+    let deleted = delete_impl(&state.supervisor, args).await;
+    // The daemon does not say when a download leaves the list.
+    if matches!(deleted, Ok(()) | Err(CommandError::Api { status: 404, .. })) {
+        crate::arrival::on_gone(&app, &id);
+    }
+    deleted
 }
 
 #[tauri::command]

@@ -24,9 +24,9 @@ use dm_protocol::v1::{
     HealthResponse, ListDownloadsResponse, ListFilter, MediaEnqueueRequest, MediaInspectRequest,
     MediaInspectResponse, MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto,
     PostProcSettingsDto, PostProcSettingsView, PowerActionRequest, PowerActionResponse,
-    PreviewDownloadResponse, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse,
-    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
-    SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
+    PreviewDownloadResponse, ProgressBatch, RefreshRequest, RefreshResponse, RelinkRequest,
+    RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
+    ScheduleConfig, SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
     SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
     SidecarStatusDto, SidecarUpdateDto, SigningKeyCreateRequest, SigningKeyListResponse,
     SigningKeyView, StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse,
@@ -66,6 +66,10 @@ pub enum FileRemoval {
 pub const MAX_IPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum concurrent `/v1/events` WebSocket subscribers.
 pub const MAX_WS_SUBSCRIBERS: usize = 32;
+/// The server pings this often, so that a client notices a dead connection.
+pub const WS_HEARTBEAT: Duration = Duration::from_secs(20);
+/// A client that takes nothing for this long loses its connection and its slot.
+const WS_SEND_LIMIT: Duration = Duration::from_secs(30);
 /// Default WebSocket progress batch interval (`100 ms`).
 pub const DEFAULT_WS_INTERVAL_MS: u64 = 100;
 /// Minimum WebSocket progress batch interval (`33 ms` ~= 30 Hz).
@@ -1373,6 +1377,9 @@ async fn handle_update_schedule(
 #[derive(Debug, Deserialize)]
 struct EventsQuery {
     interval_ms: Option<u64>,
+    /// A page cannot see the pings of a WebSocket, so it asks for a message instead.
+    #[serde(default)]
+    heartbeat: bool,
 }
 
 async fn handle_events_ws(
@@ -1398,7 +1405,7 @@ async fn handle_events_ws(
     let rx = state.service.subscribe_events();
     let hold = extra.take();
     Ok(ws.on_upgrade(move |socket| async move {
-        drive_events_ws(socket, rx, interval_ms, permit, hold).await;
+        drive_events_ws(socket, rx, interval_ms, q.heartbeat, permit, hold).await;
     }))
 }
 
@@ -1406,6 +1413,7 @@ async fn drive_events_ws(
     socket: WebSocket,
     mut rx: broadcast::Receiver<DownloadEvent>,
     interval_ms: u64,
+    says_heartbeat: bool,
     _permit: tokio::sync::OwnedSemaphorePermit,
     lease: Option<Box<dyn WsLease>>,
 ) {
@@ -1413,16 +1421,18 @@ async fn drive_events_ws(
     let (mut sink, mut stream) = socket.split();
     let min_gap = Duration::from_millis(interval_ms);
     let mut last_progress_sent: Option<Instant> = None;
-    let mut pending_progress: Option<DownloadEvent> = None;
+    let mut pending_progress: Option<ProgressBatch> = None;
     let mut flush_tick = tokio::time::interval(min_gap);
     flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heartbeat = tokio::time::interval(WS_HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
             ws_in = stream.next() => {
                 match ws_in {
                     Some(Ok(Message::Ping(payload))) => {
-                        if sink.send(Message::Pong(payload)).await.is_err() {
+                        if send_frame(&mut sink, Message::Pong(payload)).await.is_err() {
                             break;
                         }
                     }
@@ -1430,11 +1440,22 @@ async fn drive_events_ws(
                     _ => {}
                 }
             }
+            _ = heartbeat.tick() => {
+                let beat = if says_heartbeat {
+                    Message::Text(r#"{"type":"Heartbeat"}"#.into())
+                } else {
+                    Message::Ping(axum::body::Bytes::new())
+                };
+                if send_frame(&mut sink, beat).await.is_err() {
+                    break;
+                }
+            }
             _ = flush_tick.tick() => {
                 if revoked() {
                     break;
                 }
-                if let Some(evt) = pending_progress.take() {
+                if let Some(batch) = pending_progress.take() {
+                    let evt = DownloadEvent::ProgressBatch(batch);
                     last_progress_sent = Some(Instant::now());
                     if send_event_json(&mut sink, &evt).await.is_err() {
                         break;
@@ -1446,16 +1467,17 @@ async fn drive_events_ws(
                     break;
                 }
                 match evt_res {
-                    Ok(evt @ DownloadEvent::ProgressBatch(_)) => {
+                    Ok(DownloadEvent::ProgressBatch(batch)) => {
+                        let batch = merge_progress(pending_progress.take(), batch);
                         let due = last_progress_sent.is_none_or(|t| t.elapsed() >= min_gap);
                         if due {
-                            pending_progress = None;
+                            let evt = DownloadEvent::ProgressBatch(batch);
                             last_progress_sent = Some(Instant::now());
                             if send_event_json(&mut sink, &evt).await.is_err() {
                                 break;
                             }
                         } else {
-                            pending_progress = Some(evt);
+                            pending_progress = Some(batch);
                         }
                     }
                     Ok(discrete_evt) => {
@@ -1476,14 +1498,33 @@ async fn drive_events_ws(
     }
 }
 
+/// Every download has a batch of its own, so a waiting one must not be replaced by that of another
+/// download.
+fn merge_progress(waiting: Option<ProgressBatch>, mut newer: ProgressBatch) -> ProgressBatch {
+    for old in waiting.into_iter().flat_map(|batch| batch.items) {
+        if !newer.items.iter().any(|item| item.id == old.id) {
+            newer.items.push(old);
+        }
+    }
+    newer
+}
+
+async fn send_frame(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    message: Message,
+) -> Result<(), ()> {
+    tokio::time::timeout(WS_SEND_LIMIT, sink.send(message))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
+}
+
 async fn send_event_json(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     event: &DownloadEvent,
 ) -> Result<(), ()> {
     let payload = serde_json::to_string(event).map_err(|_| ())?;
-    sink.send(Message::Text(payload.into()))
-        .await
-        .map_err(|_| ())
+    send_frame(sink, Message::Text(payload.into())).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -2088,5 +2129,45 @@ mod state_list_tests {
         ] {
             assert_eq!(parsed(raw), Err(format!("unknown state `{unknown}`")));
         }
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use dm_protocol::v1::{DownloadProgressItem, ProgressBatch, ProtocolKind};
+
+    use super::merge_progress;
+
+    fn batch(seq: u64, id: &str, downloaded_bytes: u64) -> ProgressBatch {
+        ProgressBatch {
+            seq,
+            ts_ms: 0,
+            global_bps: seq,
+            items: vec![DownloadProgressItem {
+                id: id.to_owned(),
+                downloaded_bytes,
+                total_bytes: None,
+                speed_bps: 0,
+                eta_secs: None,
+                active_workers: 1,
+                protocol: ProtocolKind::Unknown,
+                segments: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_waiting_batch_keeps_the_other_downloads() {
+        let first = merge_progress(None, batch(1, "a", 10));
+        let both = merge_progress(Some(first), batch(2, "b", 20));
+        let newest = merge_progress(Some(both), batch(3, "a", 30));
+        let mut items: Vec<(&str, u64)> = newest
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.downloaded_bytes))
+            .collect();
+        items.sort_unstable();
+        assert_eq!(items, [("a", 30), ("b", 20)]);
+        assert_eq!((newest.seq, newest.global_bps), (3, 3));
     }
 }

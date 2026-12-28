@@ -1,7 +1,7 @@
 # Tasks: In-App Update
 
 ## 1. The signed list
-- [ ] 1.1 `release.yml` names a file for each kind of installation. Verify: the script on the files of 0.3.0 gives eleven entries with the right hashes.
+- [x] 1.1 `release.yml` names a file for each kind of installation. Verify: the script on the files of 0.3.0 gives eleven entries with the right hashes.
 - [x] 1.2 The release stops when a key is set and the signature cannot be checked with the public key of the build. Verify: a run on a throwaway branch with a throwaway key.
 - [x] 1.3 The highest version ever seen is kept. Verify: unit test with an older signed list.
 
@@ -15,6 +15,6 @@
 - [x] 3.1 "Update now", progress, the restart, and every failure in words. Verify: vitest, pictures in light and dark.
 
 ## 4. Release
-- [ ] 4.1 Key of the owner in GitHub, public key in the build.
+- [x] 4.1 Key of the owner in GitHub, public key in the build.
 - [ ] 4.2 The owner updates the own Mac from 0.4.0 to the next version.
 - [ ] 4.3 Review by the Architect.

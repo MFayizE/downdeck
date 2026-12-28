@@ -280,7 +280,7 @@ impl DownloadManager {
         };
         let mut state = self.queues.lock();
         for (id, entry) in running.iter() {
-            if ends(&state, id) && state.returning.insert(id.clone()) {
+            if entry.ending.is_none() && ends(&state, id) && state.returning.insert(id.clone()) {
                 info!(download_id = %id, "its queue takes the download back in the line");
                 entry.pause_requested.store(true, Ordering::SeqCst);
                 entry.cancel.cancel();
@@ -311,7 +311,9 @@ impl DownloadManager {
             .update_state(id, DownloadState::Queued, false, None, None);
         if paused && queued.await.is_ok() {
             self.emit_state_change(id, DownloadState::Paused, DownloadState::Queued);
-            if let Ok(mut line) = self.pending_queue.lock() {
+            if let Ok(mut line) = self.pending_queue.lock()
+                && !line.iter().any(|waiting| waiting.id == id)
+            {
                 line.push_back(Waiting::now(id.to_owned()));
             }
         }

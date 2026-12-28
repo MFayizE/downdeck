@@ -7,8 +7,9 @@
   import { needsAttention } from "./lib/checkLabels";
   import { messageOf } from "./lib/errors";
   import { formatPercent } from "./lib/format";
-  import { api } from "./lib/ipc";
+  import { api, smallApi } from "./lib/ipc";
   import { canPause } from "./lib/rowState";
+  import { Stalls } from "./lib/stalls.svelte";
   import { applyTheme } from "./lib/theme";
   import type {
     ArrangeProgressArgs,
@@ -44,6 +45,13 @@
   const doing = new SvelteMap<string, string>();
   const busy = new SvelteMap<string, true>();
 
+  /** Which of the downloads get no data. */
+  const stalls = new Stalls({
+    excused: () => stats.effectiveMaxBps === 0,
+    ask: () => void refresh(),
+    onStill: () => (stats.globalBps = 0),
+  });
+
   let content = $state<HTMLElement | null>(null);
   let options = $state<HTMLElement | null>(null);
   let height = $state(0);
@@ -64,6 +72,7 @@
     items.find((i) => i.row.id === chosen) ?? items.find((i) => !isComplete(i)) ?? items[0] ?? null,
   );
   const shownId = $derived(shown?.row.id ?? null);
+  const noData = $derived(shown ? stalls.note(shown.row) : "");
 
   /** What the title and the task bar say: what loads now, or else what the user has to know. */
   const summary = $derived.by((): Omit<ArrangeProgressArgs, "height"> => {
@@ -110,36 +119,48 @@
     again = true;
     if (reading) return;
     reading = true;
-    while (again && !closed) {
-      again = false;
-      try {
-        const now = await api.getProgressWindow();
-        if (closed) return;
-        const wasBusy = items.some((i) => !isComplete(i));
-        // The speed comes only with the progress.
-        const speeds = new Map(items.map(({ row }) => [row.id, row]));
-        items = now.items.map((item) => {
-          const before = speeds.get(item.row.id);
-          if (item.row.state !== "Running" || before?.speedBps === undefined) return item;
-          const { speedBps, etaSecs = null } = before;
-          return { ...item, row: { ...item.row, speedBps, etaSecs } };
-        });
-        for (const { row, postprocStatus } of items) {
-          if (postprocStatus !== "running") doing.delete(row.id);
-        }
-        stats = now.stats;
-        closeWhenDone = now.closeWhenDone;
-        shows = now.shows;
-        applyTheme(now.theme);
-        error = null;
-        loaded = true;
-        if (items.length === 0) void api.dismissProgress(null);
-        else if (closeWhenDone && wasBusy && items.every(isSettled)) void api.dismissProgress(null);
-      } catch (err) {
-        error = messageOf(err, "The downloads could not be read.");
+    try {
+      while (again && !closed) {
+        again = false;
+        await read();
       }
+    } finally {
+      reading = false;
     }
-    reading = false;
+  }
+
+  async function read() {
+    try {
+      const now = await smallApi.getProgressWindow();
+      if (closed) return;
+      const wasBusy = items.some((i) => !isComplete(i));
+      // The speed comes only with the progress.
+      const speeds = new Map(items.map(({ row }) => [row.id, row]));
+      items = now.items.map((item) => {
+        const before = speeds.get(item.row.id);
+        if (item.row.state !== "Running" || before?.speedBps === undefined) return item;
+        const { speedBps, etaSecs = null } = before;
+        return { ...item, row: { ...item.row, speedBps, etaSecs } };
+      });
+      for (const { row, postprocStatus } of items) {
+        if (postprocStatus !== "running") doing.delete(row.id);
+        stalls.follow(row);
+      }
+      // Those that are not in the window any more.
+      for (const id of speeds.keys()) {
+        if (!items.some((i) => i.row.id === id)) stalls.forget(id);
+      }
+      stats = now.stats;
+      closeWhenDone = now.closeWhenDone;
+      shows = now.shows;
+      applyTheme(now.theme);
+      error = null;
+      loaded = true;
+      if (items.length === 0) void smallApi.dismissProgress(null);
+      else if (closeWhenDone && wasBusy && items.every(isSettled)) void smallApi.dismissProgress(null);
+    } catch (err) {
+      error = messageOf(err, "The downloads could not be read.");
+    }
   }
 
   async function act(id: string, action: CardAction) {
@@ -158,19 +179,19 @@
           await api.cancelDownload(id);
           break;
         case "downdeck":
-          await api.openDowndeck();
+          await smallApi.openDowndeck();
           break;
         // With these, the window has done its work for this file.
         case "open":
           await api.openFile(id);
-          await api.dismissProgress(id);
+          await smallApi.dismissProgress(id);
           break;
         case "reveal":
           await api.revealInFolder(id);
-          await api.dismissProgress(id);
+          await smallApi.dismissProgress(id);
           break;
         case "close":
-          await api.dismissProgress(id);
+          await smallApi.dismissProgress(id);
           break;
       }
     } catch (err) {
@@ -183,7 +204,7 @@
   async function set(options: { closeWhenDone?: boolean; show?: boolean }) {
     error = null;
     try {
-      await api.setProgressOptions(options);
+      await smallApi.setProgressOptions(options);
       closeWhenDone = options.closeWhenDone ?? closeWhenDone;
       shows = options.show ?? shows;
     } catch (err) {
@@ -206,6 +227,14 @@
     void api.setInspectedDownload(shownId).catch(() => {});
   });
 
+  async function dismiss() {
+    try {
+      await smallApi.dismissProgress(null);
+    } catch (err) {
+      error = messageOf(err, "The window could not be closed.");
+    }
+  }
+
   function measure() {
     if (content && options) height = content.offsetHeight + options.offsetHeight + DECK_HEIGHT;
   }
@@ -224,28 +253,31 @@
     const text = JSON.stringify(args);
     if (text === sent) return;
     sent = text;
-    void api.arrangeProgressWindow(args).catch(() => {});
+    void smallApi.arrangeProgressWindow(args).catch(() => {});
   });
 
   onMount(async () => {
     // Before the first reading, so that no change is lost in between.
     const added = await Promise.all([
-      api.onProgressWindowChanged(() => void refresh()),
+      smallApi.onProgressWindowChanged(() => void refresh()),
       api.onDownloadEvent((event) => {
         if (event.type === "actions_changed" && event.status === "running" && event.message) {
           doing.set(event.id, event.message);
         } else {
+          // It starts anew, also when it runs again before the list is read.
+          if (event.type === "state_changed" && event.from !== event.to) stalls.forget(event.id);
           void refresh();
         }
       }),
       api.onResync(() => void refresh()),
-      api.onThemeChanged(applyTheme),
+      smallApi.onThemeChanged(applyTheme),
       api.onShowProgressChanged((show) => (shows = show)),
       api.onSegments((payload) => {
         if (payload.id === shownId) segments = payload;
       }),
       api.onProgress((p) => {
         stats.globalBps = p.globalBps;
+        stalls.heard();
         for (const now of p.items) {
           const row = items.find((i) => i.row.id === now.id)?.row;
           if (!row) continue;
@@ -254,6 +286,7 @@
           row.totalBytes = now.totalBytes ?? row.totalBytes;
           row.speedBps = now.speedBps;
           row.etaSecs = now.etaSecs;
+          if (row.state === "Running") stalls.saw(now.id, now.downloadedBytes, true);
           workers.set(now.id, now.activeWorkers);
         }
       }),
@@ -267,13 +300,16 @@
 
   onDestroy(() => {
     closed = true;
+    stalls.destroy();
     for (const u of unlisteners) u();
   });
 </script>
 
+<!-- No message comes when another program removes a download. -->
 <svelte:window
+  onfocus={() => void refresh()}
   onkeydown={(e) => {
-    if (e.key === "Escape" && !e.defaultPrevented) void api.dismissProgress(null).catch(() => {});
+    if (e.key === "Escape" && !e.defaultPrevented) void dismiss();
   }}
 />
 
@@ -287,6 +323,8 @@
           segments={segments?.id === id ? segments.segments : entry.segments}
           workers={workers.get(id)}
           doing={workOn(entry)}
+          still={stalls.isStill(entry.row)}
+          noData={stalls.note(entry.row)}
           open={id === shownId}
           {details}
           busy={busy.has(id)}
@@ -333,19 +371,22 @@
       active={stats.active > 0}
       disabled={!loaded}
       onSetSpeedLimit={(bps) =>
-        void run(() => api.setSpeedLimit(bps), "The speed limit could not be changed.")}
+        void run(() => smallApi.setSpeedLimit(bps), "The speed limit could not be changed.")}
     />
     <button
       type="button"
       class="main"
       onclick={() =>
-        void run(() => api.openDowndeck(), "The window of Downdeck could not be opened.")}
+        void run(() => smallApi.openDowndeck(), "The window of Downdeck could not be opened.")}
     >
       Open Downdeck
       <Icon name="chevron-right" size={16} />
     </button>
   </footer>
-  <span class="sr-only" role="status">{shown ? `${shown.row.filename}: ${shown.row.state}` : ""}</span>
+  <!-- Without the seconds: a screen reader would read out each of them. -->
+  <span class="sr-only" role="status">
+    {shown ? `${shown.row.filename}: ${noData ? "no data comes" : shown.row.state}` : ""}
+  </span>
 </div>
 
 <style>

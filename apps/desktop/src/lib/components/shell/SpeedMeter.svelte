@@ -32,9 +32,13 @@
   const limit = $derived(stats.effectiveMaxBps ?? null);
   const limitText = $derived.by(() => {
     if (limit === null) return "No speed limit";
+    // Only the schedule can do that.
+    if (limit === 0) return "On hold by schedule";
     const reason = LIMIT_REASONS[stats.throttleReason ?? ""];
     return `Limit ${formatSpeed(limit)}${reason ? `, ${reason}` : ""}`;
   });
+
+  const speed = $derived(active && stats.globalBps > 0 ? formatSpeed(stats.globalBps) : "0 KB/s");
 
   let samples = $state.raw<number[]>([]);
   $effect(() => {
@@ -76,14 +80,14 @@
   type="button"
   class="meter"
   aria-haspopup="menu"
-  aria-label={`Speed ${formatSpeed(stats.globalBps)}. ${limitText}. Change the limit`}
+  aria-label={`Speed ${speed}. ${limitText}. Change the limit`}
   {disabled}
   onpointerdown={() => (menuWasOpen = menuAt !== null)}
   onclick={openMenu}
 >
   <SpeedSparkline {samples} width={96} height={28} />
   <span class="reading">
-    <span class="speed">{active ? formatSpeed(stats.globalBps) : "0 KB/s"}</span>
+    <span class="speed">{speed}</span>
     <span class="sub">{limitText}</span>
   </span>
 </button>

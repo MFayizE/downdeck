@@ -157,7 +157,7 @@ pub fn verify_smart_refresh_sample(
     }
 }
 
-fn is_strong_etag(etag: &str) -> bool {
+pub fn is_strong_etag(etag: &str) -> bool {
     let trimmed = etag.trim();
     !trimmed.is_empty() && !trimmed.starts_with("W/") && !trimmed.starts_with("w/")
 }
