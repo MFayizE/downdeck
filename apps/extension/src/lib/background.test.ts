@@ -158,6 +158,22 @@ async function start({ browserName = "chrome", stored = {}, wake = () => {} } = 
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+/** Ends the timers of the background page, which would otherwise act in the browser of the next test. */
+const timers = new Set<ReturnType<typeof setTimeout>>();
+const realSetTimeout = globalThis.setTimeout;
+beforeEach(() => {
+  vi.stubGlobal("setTimeout", (run: () => void, ms?: number) => {
+    const timer = realSetTimeout(run, ms);
+    timers.add(timer);
+    return timer;
+  });
+});
+afterEach(() => {
+  for (const timer of timers) clearTimeout(timer);
+  timers.clear();
+  vi.unstubAllGlobals();
+});
+
 /** Lets the browser ask for the name of a download, and returns when the extension answered. */
 async function determine(download = item()) {
   const { state, browser } = fake.now;
