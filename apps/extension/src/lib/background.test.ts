@@ -576,7 +576,7 @@ describe("the start of Downdeck", () => {
     expect(browser.storage.session.data.downdeck_handoff_log_v1).toMatchObject([
       { outcome: "fail_open", reason: "The links of this page cannot be read.", fromMenu: true },
     ]);
-    expect(badge).toHaveBeenLastCalledWith({ text: "!" });
+    await vi.waitFor(() => expect(badge).toHaveBeenLastCalledWith({ text: "!" }));
   });
 
   it("shows the list of videos for one without an address of its own", async () => {
