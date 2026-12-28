@@ -583,3 +583,48 @@ async fn keep_partial_preserves_ddpart_on_cancel_but_default_discards_it() {
         );
     }
 }
+
+#[tokio::test]
+async fn hashing_what_is_already_there_stops_when_it_is_cancelled() {
+    let piece_len = 16 * 1024;
+    let (data, piece_hashes, full_sha256) = make_fixture(piece_len, 4);
+    let xml = build_meta4(
+        "h.bin",
+        data.len(),
+        &full_sha256,
+        piece_len,
+        &piece_hashes,
+        &["http://127.0.0.1:9/h.bin"],
+    );
+    let doc = parse_metalink_str(&xml).expect("parse");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    // The pieces of a paused transfer. A hashed file reports its progress.
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(dir.path().join("h.bin.ddpart"), &data).expect("stage");
+    let reported = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&reported);
+    let swarm = MultiMirrorSwarm::new(
+        SecureHttpTransport::new(TransportConfig::default()).expect("transport"),
+        SwarmConfig {
+            resume: true,
+            hooks: dm_protocols::hooks::Hooks {
+                pacer: None,
+                progress: Some(Arc::new(move |_, _| {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                })),
+            },
+            ..SwarmConfig::default()
+        },
+    );
+    let download = swarm.download(&doc.files[0], dir.path(), cancel.clone());
+    let stopped = download.await;
+    assert!(matches!(stopped, Err(SwarmError::Cancelled)), "{stopped:?}");
+    assert_eq!(reported.load(Ordering::SeqCst), 0);
+
+    // The whole file.
+    std::fs::write(dir.path().join("h.bin"), &data).expect("stage");
+    let stopped = swarm.download(&doc.files[0], dir.path(), cancel).await;
+    assert!(matches!(stopped, Err(SwarmError::Cancelled)), "{stopped:?}");
+}
