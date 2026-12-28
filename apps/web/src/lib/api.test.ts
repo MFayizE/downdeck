@@ -105,3 +105,44 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     history.replaceState(null, "", "/");
   });
 });
+
+describe("a server that does not answer", () => {
+  /** Like the real `fetch`, it waits until the signal ends it. */
+  const hang = (_: string, { signal }: RequestInit) =>
+    new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason as Error)));
+
+  it.each([
+    ["a list", () => api.list(10), 30_000],
+    ["a pause of all downloads", () => api.pauseAll(), 180_000],
+    ["a receipt", () => api.receipt("a"), 180_000],
+  ])("ends the wait for %s, and says so", async (_, ask, limit) => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn(hang));
+      const failure = vi.fn();
+      void ask().catch(failure);
+      await vi.advanceTimersByTimeAsync(limit - 1);
+      expect(failure).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failure).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "TIMEOUT", message: "The server did not answer in time." }),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends also when the answer stops in the middle", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => ({ ok: true, status: 200, json: () => hang(url, init) }));
+      const failure = vi.fn();
+      void api.stats().catch(failure);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(failure).toHaveBeenCalledWith(expect.objectContaining({ code: "TIMEOUT" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

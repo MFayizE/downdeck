@@ -12,12 +12,18 @@
 
   let {
     row,
+    still = false,
+    noData = "",
     canControl,
     onAct,
     onRemove,
     onClose,
   }: {
     row: Row;
+    /** Nothing has come for a while, so the last speed is not true any more. */
+    still?: boolean;
+    /** What to say about that. */
+    noData?: string;
     canControl: boolean;
     /** Runs a request, shows what went wrong, and loads the list again. */
     onAct: (run: () => Promise<unknown>, done?: string) => void;
@@ -55,7 +61,7 @@
       : formatBytes(row.downloaded_bytes);
   });
   let pace = $derived(
-    row.state === "Running" && row.speed_bps > 0
+    row.state === "Running" && !still && row.speed_bps > 0
       ? [
           formatSpeed(row.speed_bps),
           row.eta_secs !== null && `${formatEta(row.eta_secs)} left`,
@@ -98,7 +104,7 @@
       </button>
     </div>
     <div class="status"><StatusCell {row} /></div>
-    <div class="figures num"><span>{amount}</span>{#if pace}<span>{pace}</span>{/if}</div>
+    <div class="figures num"><span>{amount}</span>{#if noData || pace}<span class:warning={noData}>{noData || pace}</span>{/if}</div>
     {#if canControl}
       <div class="buttons">
         {#if canPause}
@@ -236,6 +242,9 @@
   }
   .figures {
     flex-wrap: wrap;
+  }
+  .warning {
+    color: var(--status-warning);
   }
   .buttons {
     display: flex;

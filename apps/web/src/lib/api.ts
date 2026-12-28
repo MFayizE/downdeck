@@ -14,6 +14,10 @@ import type {
 } from "./types";
 
 const CSRF_HEADER = "X-Downdeck-CSRF";
+/** After that, the user hears that there is no answer, instead of waiting for ever. */
+const TIME_LIMIT_MS = 30_000;
+/** For work on many downloads or on a whole file: each running download may take seconds to stop. */
+const LONG_TIME_LIMIT_MS = 180_000;
 
 /** In-memory only: lost on reload, which simply asks the user to sign in again. */
 let csrfToken: string | null = null;
@@ -37,6 +41,7 @@ interface CallOptions {
   withCsrf?: boolean;
   /** The body as it was sent, for a file that must not change by one byte. */
   asFile?: boolean;
+  timeLimitMs?: number;
 }
 
 /** `path` has no leading slash: it is relative to the page, which may be below a base path. */
@@ -47,19 +52,29 @@ async function call<T>(method: string, path: string, opts: CallOptions = {}): Pr
   if (changesState && opts.withCsrf !== false && csrfToken !== null) {
     headers[CSRF_HEADER] = csrfToken;
   }
-  let res: Response;
+  const abort = new AbortController();
+  // It counts for the body as well: a connection can also die in the middle of it.
+  const timer = setTimeout(() => abort.abort(), opts.timeLimitMs ?? TIME_LIMIT_MS);
   try {
-    res = await fetch(path, {
+    return await exchange<T>(path, opts, {
       method,
       headers,
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
+      signal: abort.signal,
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
     });
-  } catch {
-    throw new ApiError(0, "NETWORK", "Cannot reach the daemon.");
+  } catch (err) {
+    if (abort.signal.aborted) throw new ApiError(0, "TIMEOUT", "The server did not answer in time.");
+    throw err instanceof ApiError ? err : new ApiError(0, "NETWORK", "Cannot reach the daemon.");
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function exchange<T>(path: string, opts: CallOptions, init: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
   if (!res.ok) {
     let code = "ERROR";
     let message = res.statusText || `HTTP ${res.status}`;
@@ -113,7 +128,7 @@ export const api = {
   peers: (id: string) => call<DownloadPeers>("GET", `v1/downloads/${enc(id)}/peers`),
   diagnostics: (id: string) => call<DownloadDiagnostics>("GET", `v1/downloads/${enc(id)}/diagnostics`),
   /** The signed receipt of a completed download. Parsing it here could round its numbers. */
-  receipt: (id: string) => call<Blob>("GET", `v1/downloads/${enc(id)}/receipt`, { asFile: true }),
+  receipt: (id: string) => call<Blob>("GET", `v1/downloads/${enc(id)}/receipt`, { asFile: true, timeLimitMs: LONG_TIME_LIMIT_MS }),
   settings: () => call<SettingsView>("GET", "v1/settings"),
 
   add: (url: string, paused: boolean) =>
@@ -126,9 +141,13 @@ export const api = {
   cancel: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/cancel`, { body: { delete_partial: true } }),
   remove: (id: string, deleteFile: boolean) =>
     call<void>("DELETE", `v1/downloads/${enc(id)}${deleteFile ? "?delete_file=true" : ""}`),
-  pauseAll: () => call<{ affected: number }>("POST", "v1/downloads/pause-all"),
+  pauseAll: () =>
+    call<{ affected: number }>("POST", "v1/downloads/pause-all", { timeLimitMs: LONG_TIME_LIMIT_MS }),
   resumeAll: () =>
-    call<{ affected: number }>("POST", "v1/downloads/resume-all", { body: { restart_from_zero: false } }),
+    call<{ affected: number }>("POST", "v1/downloads/resume-all", {
+      body: { restart_from_zero: false },
+      timeLimitMs: LONG_TIME_LIMIT_MS,
+    }),
   /** `null` removes the speed limit; a field that is absent stays as it is. */
   updateSettings: (patch: Partial<Omit<SettingsView, "global_max_bps">> & { global_max_bps?: number | null }) =>
     call<SettingsView>("PUT", "v1/settings", { body: patch }),

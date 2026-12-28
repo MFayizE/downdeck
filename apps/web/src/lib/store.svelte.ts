@@ -1,9 +1,11 @@
 import { api, ApiError } from "./api";
 import { EventsClient, type LinkStatus } from "./events";
+import { Stalls } from "./stalls.svelte";
 import type { DownloadEvent, DownloadState, DownloadSummary, Row, Scope, StatsResponse } from "./types";
 
 const PAGE = 500;
 const MAX_ROWS = 5_000;
+const RETRY_MS = 5_000;
 
 /** Sidebar state groups. */
 export type StateFilter = "all" | "active" | "queued" | "paused" | "completed" | "failed";
@@ -101,12 +103,20 @@ export class Workspace {
   loadError = $state<string | null>(null);
   notice = $state<string | null>(null);
   globalBps = $state(0);
+  /** Which running downloads get no data. */
+  readonly stalls = new Stalls({
+    excused: () => this.link !== "live" || this.stats?.effective_max_bps === 0,
+    ask: () => void this.loadStats(),
+    onStill: () => (this.globalBps = 0),
+  });
 
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup cache, never read reactively
   private index = new Map<string, number>();
   private events: EventsClient;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
   /** Set when the daemon rejects our session (expired / revoked): the shell returns to login. */
   onSignedOut: () => void = () => {};
 
@@ -134,18 +144,35 @@ export class Workspace {
   }
 
   visible = $derived.by(() => {
-    const base = this.searchHits ?? this.rows;
+    const live = this.rows;
+    // What a search has found goes on as well.
+    const base = this.searchHits?.map((hit) => live[this.index.get(hit.id) ?? -1] ?? hit) ?? live;
     return base.filter((r) => matchesFilter(r, this.filter, this.category));
   });
 
+  /** What happened while the page slept or was without a network is read at once. */
+  private readonly comeBack = (): void => {
+    if (document.visibilityState !== "visible") return;
+    this.events.wake();
+    void this.resync();
+  };
+
   start(scope: Scope): void {
     this.scope = scope;
+    this.started = true;
     this.events.start();
+    document.addEventListener("visibilitychange", this.comeBack);
+    window.addEventListener("online", this.comeBack);
   }
 
   stop(): void {
+    this.started = false;
+    document.removeEventListener("visibilitychange", this.comeBack);
+    window.removeEventListener("online", this.comeBack);
     this.events.stop();
+    this.stalls.destroy();
     if (this.searchTimer !== null) clearTimeout(this.searchTimer);
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.rows = [];
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup cache, never read reactively
     this.index = new Map();
@@ -159,14 +186,28 @@ export class Workspace {
 
   private onEvent(evt: DownloadEvent): void {
     if (evt.type === "ProgressBatch") {
-      this.globalBps = (evt as Extract<DownloadEvent, { type: "ProgressBatch" }>).global_bps;
+      const { global_bps, items } = evt as Extract<DownloadEvent, { type: "ProgressBatch" }>;
+      this.globalBps = global_bps;
+      this.stalls.heard();
+      for (const { id, downloaded_bytes } of items) {
+        if (this.rows[this.index.get(id) ?? -1]?.state === "Running") this.stalls.saw(id, downloaded_bytes, true);
+      }
     }
     if (evt.type === "StateChanged") this.recount(evt as Extract<DownloadEvent, { type: "StateChanged" }>);
     const next = applyEvent(this.rows, this.index, evt);
     if (next !== this.rows) this.rows = next;
+    if (["StateChanged", "Completed", "DownloadFailed"].includes(evt.type)) this.restartClock(evt as { id: string });
     // New downloads appear via StateChanged/Queued for an unknown id: pick them up.
     if (evt.type === "StateChanged" && !this.index.has((evt as { id: string }).id)) void this.resync();
     if (evt.type === "Completed" || evt.type === "DownloadFailed") void this.loadStats();
+  }
+
+  /** A new state of a download: the time without data begins again, if it runs. */
+  private restartClock({ id, from, to }: { id: string; from?: DownloadState; to?: DownloadState }): void {
+    // Without a new state, it is only news about a torrent or a folder.
+    if (!to || from !== to) this.stalls.forget(id);
+    const row = this.rows[this.index.get(id) ?? -1];
+    if (row) this.stalls.follow(row);
   }
 
   /** Moves one download from its old state to the new one, so that the counts need no request. */
@@ -181,6 +222,8 @@ export class Workspace {
 
   /** Full reload of the list and stats (initial load, reconnect, `Lagged`, after a mutation). */
   async resync(): Promise<void> {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     try {
       const all: Row[] = [];
       let cursor: string | undefined;
@@ -192,13 +235,21 @@ export class Workspace {
         if (!page.next_cursor) break;
         cursor = page.next_cursor;
       }
+      const before = this.rows;
       this.rows = all;
       this.reindex();
+      for (const { id } of before) if (!this.index.has(id)) this.stalls.forget(id);
+      for (const row of all) this.stalls.follow(row);
       this.loaded = true;
       this.loadError = null;
       await this.loadStats();
     } catch (err) {
       this.handleError(err, "Could not load downloads.");
+      // Without an answer, the list would stay old or empty until the next event.
+      if (this.started && err instanceof ApiError && err.status === 0) {
+        if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(() => void this.resync(), RETRY_MS);
+      }
     }
   }
 

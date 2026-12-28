@@ -61,6 +61,31 @@ async function openWorkspace(items: DownloadSummary[], scope: "read" | "control"
   return { remove };
 }
 
+describe("a download without data", () => {
+  it("is told in the list and in the details, instead of the speed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    class Socket extends NoSocket {
+      static last: Socket;
+      onopen = () => {};
+      onmessage: (m: { data: string }) => void = () => {};
+      constructor() {
+        super();
+        Socket.last = this;
+      }
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    await openWorkspace([summary({ state: "Running" })]);
+    Socket.last.onopen();
+    const items = [{ id: "1", downloaded_bytes: 600, speed_bps: 5_000_000, eta_secs: 90 }];
+    Socket.last.onmessage({ data: JSON.stringify({ type: "ProgressBatch", seq: 1, ts_ms: 1, global_bps: 5_000_000, items }) });
+    await fireEvent.click(screen.getByRole("row", { name: /setup\.exe/ }));
+    expect(screen.getAllByText(/5\.0 MB\/s/).length).toBeGreaterThan(1);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(screen.getAllByText(/^No data for 2\d s$/)).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/MB\/s|1m 30s/);
+  });
+});
+
 describe("a link that another app shares", () => {
   it.each([
     ["https://a.test/x.zip", "Look: https://a.test/x.zip"],
