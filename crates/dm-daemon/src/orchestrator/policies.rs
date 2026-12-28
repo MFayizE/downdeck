@@ -7,21 +7,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dm_core::traits::{IntegrityVerifier as _, MetadataStore as _};
+use dm_core::traits::{IntegrityVerifier, MetadataStore as _};
 use dm_db::SqliteStore;
 use dm_ipc::ApiError;
 use dm_net::TransferMeter;
 use dm_postproc::media::runner::{YtDlpReport, parse_ytdlp_report, run_ytdlp};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    ChecksumAlgo, DownloadDiagnostics, DownloadEvent, DownloadState, DownloadSummary,
-    MediaEnqueueRequest, MeteredStatus, PauseReason, RecentFoldersResponse, ThrottleReason,
+    ChecksumAlgo, DownloadDiagnostics, DownloadState, DownloadSummary, MediaEnqueueRequest,
+    MeteredStatus, PauseReason, RecentFoldersResponse, ThrottleReason,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::streams::Reporter;
-use super::{DownloadManager, RunningTaskEntry, db_to_api_error, now_epoch_ms};
+use super::{DownloadManager, RunningTaskEntry, db_to_api_error};
 use crate::diagnostics::{self, Observation};
 use crate::governor::{ActiveRttSample, EffectiveLimit, SystemSlotClock};
 use crate::metered::MeteredPolicy;
@@ -505,18 +505,8 @@ impl DownloadManager {
                 self.finish_protocol_job(id, Ok(done), cancel, pause_requested)
                     .await;
             }
-            Ok(None) => {
-                let _ = self
-                    .store
-                    .update_state(id, DownloadState::Completed, false, None, None)
-                    .await;
-                self.emit(DownloadEvent::StateChanged {
-                    id: id.to_owned(),
-                    from: DownloadState::Running,
-                    to: DownloadState::Completed,
-                    ts_ms: now_epoch_ms(),
-                });
-            }
+            // Cancelled, which is dealt with above.
+            Ok(None) => {}
             Err(message) => {
                 self.fail_download(
                     id,
@@ -530,7 +520,7 @@ impl DownloadManager {
         }
     }
 
-    /// Returns the file, unless `yt-dlp` did not say where it is.
+    /// Returns the file, or `None` when `cancel` came first.
     async fn media_job(
         &self,
         id: &str,
@@ -548,12 +538,11 @@ impl DownloadManager {
         if request.needs_login && login.is_none() {
             return Err(LOGIN_IS_GONE.to_owned());
         }
-        let Some(Ok(_turn)) = cancel
-            .run_until_cancelled(self.postproc.media_turns.acquire())
-            .await
-        else {
+        let turn = self.postproc.media_turns.acquire();
+        let Some(turn) = cancel.run_until_cancelled(turn).await else {
             return Ok(None);
         };
+        let _turn = turn.map_err(|e| e.to_string())?;
         let mut options = self
             .postproc
             .validate_media_enqueue(&request, &folder)
@@ -584,31 +573,42 @@ impl DownloadManager {
         )
         .await
         .map_err(|e| e.to_string())?;
-        let mut saved = follow.await.unwrap_or_default();
-        let Some(path) = saved.pop() else {
-            return Ok(None);
-        };
-        let digest = self.verifier.compute_digest(&path, ChecksumAlgo::Blake3);
-        let Ok(hash_hex) = digest.await else {
-            return Ok(None);
-        };
-        let final_path = path.to_string_lossy().into_owned();
-        let size = tokio::task::spawn_blocking(move || path.metadata().map(|file| file.len()));
-        let Ok(Ok(total_bytes)) = size.await else {
-            return Ok(None);
-        };
-        // Those of a list, for example.
-        let other_files = saved
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-        Ok(Some(ProtocolSuccess {
-            final_path,
-            other_files,
-            total_bytes,
-            hash_hex,
-        }))
+        let saved = follow.await.map_err(|e| e.to_string())?;
+        saved_video(&self.verifier, saved).await.map(Some)
     }
+}
+
+/// Looks at the files that `yt-dlp` says it has saved. The last one is the video.
+async fn saved_video(
+    verifier: &impl IntegrityVerifier,
+    mut saved: Vec<PathBuf>,
+) -> Result<ProtocolSuccess, String> {
+    let Some(path) = saved.pop() else {
+        return Err("yt-dlp ended without an error, but it did not save a video".to_owned());
+    };
+    let final_path = path.to_string_lossy().into_owned();
+    let unreadable =
+        |error: String| format!("The video was saved, but {final_path} cannot be read: {error}");
+    let hash_hex = verifier
+        .compute_digest(&path, ChecksumAlgo::Blake3)
+        .await
+        .map_err(|e| unreadable(e.to_string()))?;
+    let size = tokio::task::spawn_blocking(move || path.metadata().map(|file| file.len()));
+    let total_bytes = size
+        .await
+        .map_err(|e| unreadable(e.to_string()))?
+        .map_err(|e| unreadable(e.to_string()))?;
+    // Those of a list, for example.
+    let other_files = saved
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    Ok(ProtocolSuccess {
+        final_path,
+        other_files,
+        total_bytes,
+        hash_hex,
+    })
 }
 
 /// Reports the progress and returns the paths of the files that were saved.
@@ -644,5 +644,34 @@ fn same_folder(a: &str, b: &str) -> bool {
         trim(a).to_lowercase() == trim(b).to_lowercase()
     } else {
         trim(a) == trim(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dm_storage::integrity::LocalIntegrityVerifier;
+
+    use super::saved_video;
+
+    #[tokio::test]
+    async fn a_video_job_without_a_readable_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("folder");
+        let nothing = saved_video(&LocalIntegrityVerifier, Vec::new()).await;
+        assert!(nothing.is_err_and(|e| e.contains("did not save")));
+
+        let video = dir.path().join("video.mp4");
+        let missing = saved_video(&LocalIntegrityVerifier, vec![video.clone()]).await;
+        assert!(missing.is_err_and(|e| e.contains("cannot be read")));
+
+        std::fs::write(&video, b"video").expect("file");
+        let subtitles = dir.path().join("video.srt");
+        let saved = vec![subtitles.clone(), video.clone()];
+        let done = saved_video(&LocalIntegrityVerifier, saved).await;
+        let done = done.expect("the video");
+        assert_eq!(
+            (done.final_path.as_str(), done.total_bytes),
+            (video.to_str().expect("path"), 5)
+        );
+        assert_eq!(done.other_files, [subtitles.to_string_lossy()]);
     }
 }
