@@ -322,7 +322,7 @@ impl DownloadManager {
     }
 
     /// Deletes a partial file again after the end of a run that was still busy with it.
-    pub(super) fn remove_after(&self, ended: Option<CancellationToken>, files: Vec<PathBuf>) {
+    pub(super) fn remove_after(ended: Option<CancellationToken>, files: Vec<PathBuf>) {
         let Some(ended) = ended.filter(|_| !files.is_empty()) else {
             return;
         };

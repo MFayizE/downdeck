@@ -99,7 +99,7 @@ impl DownloadManager {
                 let _ = std::fs::remove_file(&path);
                 left.push(PathBuf::from(path));
             }
-            self.remove_after(busy.clone(), left);
+            Self::remove_after(busy.clone(), left);
         }
         self.protocols.scrub_resume(&self.store, id).await;
         let deleted = self

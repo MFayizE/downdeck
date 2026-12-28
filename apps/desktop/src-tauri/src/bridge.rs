@@ -794,8 +794,6 @@ pub async fn run_bridge_loop<S, K>(
 {
     let mut backoff = INITIAL_BACKOFF;
     let mut coalescer = ProgressCoalescer::default();
-    // Set when the list could not be read. The window would show old rows until the next change.
-    let mut list_again: Option<tokio::time::Instant> = None;
     let mut list_backoff = INITIAL_BACKOFF;
 
     loop {
@@ -805,7 +803,6 @@ pub async fn run_bridge_loop<S, K>(
                 backoff = INITIAL_BACKOFF;
                 // On every (re)connect, discard stale progress and perform one windowed resync.
                 coalescer.clear();
-                list_again = Some(tokio::time::Instant::now());
                 s
             }
             Err(err) => {
@@ -826,6 +823,8 @@ pub async fn run_bridge_loop<S, K>(
             }
         };
 
+        // Also set when the list could not be read: the window would show old rows until the next change.
+        let mut list_again = Some(tokio::time::Instant::now());
         let mut flush_tick = tokio::time::interval(flush_every);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         flush_tick.tick().await;

@@ -3562,7 +3562,7 @@ impl DaemonService for DaemonServiceAdapter {
                 let _ = std::fs::remove_file(&partial);
                 left.push(PathBuf::from(partial));
             }
-            mgr.remove_after(busy.clone(), left);
+            DownloadManager::remove_after(busy.clone(), left);
             // A cancelled stream cannot be resumed, so its segments go either way.
             if dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok() {
                 mgr.discard_stream(&id, Path::new(&detail.summary.dest_dir), busy)

@@ -343,12 +343,7 @@ async fn load(sup: &Supervisor, folder: &Path, wanted: Wanted) -> Result<PathBuf
             DownloadState::Failed if found.error_code == Some(ErrorCode::NotFound) => {
                 break Err(failed(NO_FILE));
             }
-            DownloadState::Failed => {
-                break Err(failed(
-                    "The update could not be loaded. Try it again later.",
-                ));
-            }
-            DownloadState::AwaitingRefresh => {
+            DownloadState::Failed | DownloadState::AwaitingRefresh => {
                 break Err(failed(
                     "The update could not be loaded. Try it again later.",
                 ));
