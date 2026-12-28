@@ -123,9 +123,11 @@ impl AvProcessRunner for SystemAvRunner {
                 }
                 lines.join(" | ")
             });
+            // Only the scan ends when its time is over, not what comes after it.
+            let stop = cancel.child_token();
             let timed = tokio::time::timeout(
                 timeout,
-                run_process_tree_with_cancel(exe, args, cancel.clone(), tx),
+                run_process_tree_with_cancel(exe, args, stop.clone(), tx),
             )
             .await;
             let stdout_tail = tokio::time::timeout(Duration::from_millis(200), drain)
@@ -136,7 +138,7 @@ impl AvProcessRunner for SystemAvRunner {
 
             match timed {
                 Err(_) => {
-                    cancel.cancel();
+                    stop.cancel();
                     Err(format!("AV scan timed out after {}s", timeout.as_secs()))
                 }
                 Ok(Ok(status)) => Ok(AvCommandOutput {
