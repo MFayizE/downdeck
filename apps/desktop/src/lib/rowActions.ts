@@ -16,6 +16,7 @@ import {
   canStartTorrent,
   loginSite,
 } from "./rowState";
+import type { Stalls } from "./stalls.svelte";
 import { isShared } from "./torrents";
 import type { DownloadRow, LinePlace, QueueDto } from "./types";
 
@@ -63,6 +64,7 @@ export interface Work {
   doing: ReadonlyMap<string, string>;
   /** Whether this archive is extracted when it is complete. */
   willExtract: (row: DownloadRow) => boolean;
+  stalls: Pick<Stalls, "isStill" | "note">;
   queues: readonly QueueDto[];
 }
 

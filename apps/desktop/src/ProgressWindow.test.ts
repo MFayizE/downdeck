@@ -290,6 +290,74 @@ describe("the window that shows the progress of new downloads", () => {
     expect(sent("dismiss_progress")).toEqual([]);
   });
 
+  it("says that no data comes, and shows no old speed then", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      localStorage.setItem("downdeck-progress-details", "1");
+      render(ProgressWindow);
+      await screen.findByRole("heading", { name: "film.mp4" });
+      const news = (globalBps: number, speedBps: number) =>
+        emit("progress", {
+          globalBps,
+          items: [
+            { id: "a", downloadedBytes: 54 * MIB, totalBytes: 100 * MIB, speedBps, etaSecs: 9, activeWorkers: 2 },
+          ],
+        });
+      await news(5_000_000, 5_000_000);
+      expect(screen.getByText("5.0 MB/s · 9s left")).toBeTruthy();
+      // The service goes on to tell, but nothing comes.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await news(0, 0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(screen.getByText(/^No data for 2[56] s$/)).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/MB\/s|KB\/s · |left/);
+      expect(screen.getAllByText("waits")).toHaveLength(2);
+      expect(screen.getByText("54%")).toBeTruthy();
+      const spoken = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent?.trim());
+      expect(spoken).toContain("film.mp4: no data comes");
+      expect(spoken.join()).not.toContain("No data for");
+      await emit("progress", {
+        globalBps: 1_000_000,
+        items: [{ id: "a", downloadedBytes: 55 * MIB, totalBytes: null, speedBps: 1_000_000, etaSecs: 9, activeWorkers: 2 }],
+      });
+      expect(screen.queryByText(/No data/)).toBeNull();
+      expect(screen.getByText("1.0 MB/s · 9s left")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks whether the schedule holds everything before it says that no data comes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(ProgressWindow);
+      await screen.findByRole("heading", { name: "film.mp4" });
+      const stats = { countsByState: {}, countsByCategory: {}, globalBps: 0, active: 1, queued: 0, effectiveMaxBps: 0 };
+      show([entry("a", "film.mp4")], { stats });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(screen.queryByText(/No data/)).toBeNull();
+      expect(screen.getByText("On hold by schedule")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("can be used again after calls that failed", async () => {
+    answers.get_progress_window = new Error("The service did not answer in time.");
+    answers.pause_download = new Error("The service did not answer in time.");
+    render(ProgressWindow);
+    await screen.findByRole("alert");
+    show([entry("a", "film.mp4")]);
+    await emit("resync");
+    const pause = await button("Pause");
+    await fireEvent.click(pause);
+    expect((await screen.findByRole("alert")).textContent).toContain("did not answer in time");
+    expect((pause as HTMLButtonElement).disabled).toBe(false);
+    answers.dismiss_progress = new Error("It stays.");
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await screen.findByText("It stays.");
+  });
+
   it("remembers that the user wants to see the connections", async () => {
     const { unmount } = render(ProgressWindow);
     await fireEvent.click(await button("Details"));

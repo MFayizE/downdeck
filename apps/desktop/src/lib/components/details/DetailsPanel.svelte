@@ -132,8 +132,9 @@
     if (totalBytes === null) return `${formatBytes(downloadedBytes)}, size not known`;
     return `${formatBytes(downloadedBytes)} of ${formatBytes(totalBytes)}`;
   });
+  const noData = $derived(shown ? work.stalls.note(shown) : "");
   const pace = $derived(
-    running && speed > 0
+    running && speed > 0 && !(shown && work.stalls.isStill(shown))
       ? [formatSpeed(speed), shown?.etaSecs != null && `${formatEta(shown.etaSecs)} left`]
           .filter(Boolean)
           .join(" · ")
@@ -290,6 +291,7 @@
       <div class="progress">
         <div class="status"><StatusCell row={shown} doing={work.doing.get(shown.id)} /></div>
         <span class="num">{amount}</span>
+        {#if noData}<span class="num warning">{noData}</span>{/if}
         {#if pace}<span class="num">{pace}</span>{/if}
         {#if running && samples.length > 1}
           <span class="graph"><SpeedSparkline {samples} width={96} height={20} /></span>
@@ -481,6 +483,9 @@
     align-items: center;
     gap: var(--sp-2);
     max-width: 260px;
+  }
+  .warning {
+    color: var(--status-warning);
   }
   .status :global(.track) {
     min-width: 120px;

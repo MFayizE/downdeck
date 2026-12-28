@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { api } from "./lib/ipc";
+  import { api, smallApi } from "./lib/ipc";
   import { applyTheme } from "./lib/theme";
   import type { BasketItemView } from "./lib/types";
   import DropBasket from "./lib/components/DropBasket.svelte";
@@ -12,7 +12,7 @@
 
   async function refresh() {
     try {
-      const snap = await api.getBasketRecent();
+      const snap = await smallApi.getBasketRecent();
       items = snap.items;
       globalBps = snap.globalBps;
       isWayland = snap.isWayland;
@@ -31,7 +31,7 @@
       api.onDownloadEvent(() => {
         void refresh();
       }),
-      api.onThemeChanged(applyTheme),
+      smallApi.onThemeChanged(applyTheme),
     ]).catch(() => [] as (() => void)[]);
     await refresh();
   });
@@ -50,6 +50,6 @@
     await refresh();
   }}
   onClose={() => {
-    void api.closeDropBasket();
+    void smallApi.closeDropBasket();
   }}
 />

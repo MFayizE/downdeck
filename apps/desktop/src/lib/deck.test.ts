@@ -267,3 +267,130 @@ it("says why a download failed, and that a complete file can be opened", () => {
   deck.event({ type: "completed", id: "a", totalBytes: 5 } as never);
   expect(deck.rowMap.get("a")?.filePresence).toBe("Present");
 });
+
+describe("an action that fails", () => {
+  const first = { kind: "api", message: "The disk is full." };
+  const actions: [string, string, keyof typeof api, () => Promise<void>][] = [
+    ["resume", "Could not resume the download.", "resumeDownload", () => deck.resume(["a", "b"])],
+    ["pause", "Could not pause the download.", "pauseDownload", () => deck.pause(["a", "b"])],
+    ["cancel", "Could not cancel the download.", "cancelDownload", () => deck.cancel(["a", "b"])],
+    ["arrange", "Could not change the order.", "changeDownload", () => deck.arrange(["a", "b"], "last")],
+    ["stopSharing", "Could not stop the sharing.", "changeDownload", () => deck.stopSharing([row("a"), row("b")])],
+    ["again", "Could not download it again.", "resumeDownload", () => deck.again(["a", "b"])],
+  ];
+
+  it.each(actions)("%s says why, and goes on with the others", async (_, sentence, command, run) => {
+    const show = vi.spyOn(Notices.prototype, "show");
+    const call = vi.spyOn(api, command) as unknown as ReturnType<typeof vi.fn>;
+    call.mockRejectedValueOnce(first).mockRejectedValueOnce({ message: "second" });
+    await run();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenCalledExactlyOnceWith("The disk is full.", "err");
+    show.mockClear();
+    call.mockReset().mockRejectedValueOnce(undefined).mockResolvedValue(undefined);
+    await run();
+    expect(show).toHaveBeenCalledExactlyOnceWith(sentence, "err");
+    show.mockClear();
+    call.mockReset().mockResolvedValue(undefined);
+    await run();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("puts a row back that could not be removed, and says so", async () => {
+    const show = vi.spyOn(Notices.prototype, "show");
+    vi.spyOn(api, "deleteDownload").mockRejectedValue(first);
+    vi.useFakeTimers();
+    deck.remove(["a"]);
+    expect(deck.rowOrder).toEqual(["b"]);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(show).toHaveBeenCalledExactlyOnceWith("1 item was not removed. The disk is full.", "err");
+    expect(deck.rowOrder).toEqual(["b", "a"]);
+  });
+
+  it("does not bring back what is gone already", async () => {
+    const show = vi.spyOn(Notices.prototype, "show");
+    vi.spyOn(api, "deleteDownload").mockRejectedValue({ kind: "api", status: 404, message: "gone" });
+    vi.useFakeTimers();
+    deck.remove(["a"]);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(show).not.toHaveBeenCalled();
+    expect(deck.rowOrder).toEqual(["b"]);
+  });
+});
+
+it("reads the list again by itself when the first reading fails", async () => {
+  vi.useFakeTimers();
+  const prefs = new Preferences();
+  const late = new Deck(prefs, new Notices(prefs));
+  const list = vi.mocked(api.listDownloads);
+  list.mockRejectedValueOnce({ message: "no answer" }).mockRejectedValueOnce({ message: "no answer" });
+  await late.refresh();
+  expect(late.loaded).toBe(false);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(late.loaded).toBe(true);
+  expect(late.rowOrder).toEqual(["b", "a"]);
+  list.mockClear();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(list).not.toHaveBeenCalled();
+  // Closed: nothing is asked any more.
+  list.mockRejectedValueOnce({ message: "no answer" });
+  await late.load();
+  late.destroy();
+  list.mockClear();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(list).not.toHaveBeenCalled();
+});
+
+it("knows which download gets no data, also when only the clock goes on", async () => {
+  vi.useFakeTimers();
+  deck.destroy();
+  const prefs = new Preferences();
+  deck = new Deck(prefs, new Notices(prefs));
+  deck.connection = { state: "connected", daemonVersion: "0.5.0", portable: false };
+  await deck.refresh();
+  const news = (downloadedBytes: number, speedBps: number) =>
+    deck.progress({
+      seq: 1,
+      tsMs: 1,
+      globalBps: speedBps,
+      items: [{ id: "a", downloadedBytes, totalBytes: 1000, speedBps, etaSecs: null, activeWorkers: 1, protocol: "h2" }],
+    } as never);
+  const note = (id: string) => deck.stalls.note(deck.rowMap.get(id)!);
+  news(20, 5000);
+  await vi.advanceTimersByTimeAsync(5000);
+  news(30, 5000);
+  await vi.advanceTimersByTimeAsync(7000);
+  expect([note("a"), note("b")]).toEqual(["", "No data for 12 s"]);
+  expect(deck.stats.globalBps).toBe(0);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(note("a")).toBe("No data for 11 s");
+  // The schedule holds everything.
+  deck.stats = { ...deck.stats, effectiveMaxBps: 0 };
+  expect(note("a")).toBe("");
+  deck.event({ type: "state_changed", id: "a", from: "Running", to: "Paused", tsMs: 1 });
+  deck.event({ type: "state_changed", id: "a", from: "Paused", to: "Running", tsMs: 1 });
+  deck.stats = { ...deck.stats, effectiveMaxBps: null };
+  expect(note("a")).toBe("");
+});
+
+it("ignores an event that it does not know", () => {
+  const before = deck.rowOrder;
+  expect(() => deck.event({ type: "heartbeat" } as never)).not.toThrow();
+  expect(deck.rowOrder).toBe(before);
+});
+
+it("says once that a choice could not be stored", async () => {
+  const store = vi.spyOn(api, "updateUiPreferences").mockRejectedValue({ message: "no" });
+  const prefs = new Preferences();
+  prefs.onProblem = vi.fn();
+  prefs.update({ theme: "dark" });
+  prefs.update({ theme: "light" });
+  await settled();
+  expect(prefs.onProblem).toHaveBeenCalledTimes(1);
+  store.mockResolvedValueOnce(undefined as never);
+  prefs.update({ theme: "dark" });
+  await settled();
+  prefs.update({ theme: "light" });
+  await settled();
+  expect(prefs.onProblem).toHaveBeenCalledTimes(2);
+});

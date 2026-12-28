@@ -34,6 +34,7 @@ export const mockActions = () =>
 export const noWork = (over: Partial<Work> = {}): Work => ({
   doing: new Map(),
   willExtract: () => false,
+  stalls: { isStill: () => false, note: () => "" },
   queues: [],
   ...over,
 });

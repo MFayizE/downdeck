@@ -6,7 +6,7 @@
   import { wishFor } from "./lib/extractChoice";
   import { canHavePassword, isArchive } from "./lib/fileKind";
   import { formatBytes, formatPercent } from "./lib/format";
-  import { api } from "./lib/ipc";
+  import { api, smallApi } from "./lib/ipc";
   import { applyTheme } from "./lib/theme";
   import type { FolderChoice, SaveItemView } from "./lib/types";
 
@@ -44,7 +44,7 @@
 
   async function refresh() {
     try {
-      const shown = await api.getSavePrompt();
+      const shown = await smallApi.getSavePrompt();
       if (closed) return;
       items = shown.items;
       recentFolders = shown.recentFolders.slice(0, MAX_RECENT);
@@ -74,7 +74,7 @@
   async function browse() {
     error = null;
     try {
-      const { path } = await api.pickSaveFolder();
+      const { path } = await smallApi.pickSaveFolder();
       if (path) chosen = { path, choice: "picked" };
     } catch (err) {
       error = messageOf(err, "The folder picker could not be opened.");
@@ -98,7 +98,7 @@
   const save = () =>
     answer(
       () =>
-        api.finishSavePrompt({
+        smallApi.finishSavePrompt({
           items: items.map((item) => ({
             id: item.id,
             filename: nameOf(item),
@@ -112,14 +112,14 @@
       "The file could not be saved there.",
     );
   /** The close button of the window does the same. */
-  const discard = () => answer(api.discardSavePrompt, "The download could not be cancelled.");
+  const discard = () => answer(smallApi.discardSavePrompt, "The download could not be cancelled.");
 
   onMount(async () => {
     // Before the first reading, so that no change is lost in between.
     const added = await Promise.all([
-      api.onSavePromptChanged(() => void refresh()),
+      smallApi.onSavePromptChanged(() => void refresh()),
       api.onDownloadEvent(() => void refresh()),
-      api.onThemeChanged(applyTheme),
+      smallApi.onThemeChanged(applyTheme),
       api.onProgress((p) => {
         for (const now of p.items) {
           const item = items.find((i) => i.id === now.id);

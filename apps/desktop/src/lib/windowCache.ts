@@ -17,14 +17,7 @@ export class WindowedRowCache {
     this.rows.clear();
     this.indexById.clear();
     this.order = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const row = items[i];
-      if (!row) continue;
-      this.rows.set(row.id, row);
-      this.order.push(row.id);
-      this.indexById.set(row.id, i);
-    }
-    this.nextCursor = nextCursor;
+    this.appendPage(items, nextCursor);
   }
 
   appendPage(items: DownloadRow[], nextCursor: string | null): void {
@@ -46,10 +39,6 @@ export class WindowedRowCache {
     for (const id of ids) this.rows.delete(id);
   }
 
-  getAt(index: number): DownloadRow | undefined {
-    const id = this.order[index];
-    return id ? this.rows.get(id) : undefined;
-  }
 
   indexOf(id: string): number {
     return this.indexById.get(id) ?? -1;

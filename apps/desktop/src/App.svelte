@@ -73,6 +73,7 @@
   const links = new BrowserLinks();
   const helpers = new Helpers(prefs);
   const newVersion = new NewVersion();
+  prefs.onProblem = (err) => notices.show(messageOf(err, "Your choice could not be saved."), "err");
   deck.onChanged = (id) => void inspector.reload(id);
   deck.onExtract = (row) => (extractRows = [row]);
 
@@ -318,8 +319,12 @@
   // --- Keyboard ------------------------------------------------------------------------------
 
   async function pasteLink() {
-    const text = await navigator.clipboard?.readText().catch(() => "");
-    if (text && isAddable(text)) openAdd(text.trim());
+    try {
+      const text = await navigator.clipboard.readText();
+      if (isAddable(text)) openAdd(text.trim());
+    } catch {
+      notices.show("The clipboard could not be read.", "err");
+    }
   }
 
   // --- Links dropped on the window ---------------------------------------------------------------

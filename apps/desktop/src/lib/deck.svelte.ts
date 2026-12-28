@@ -7,6 +7,7 @@ import { api } from "./ipc";
 import type { Notices, ToastAction } from "./notices.svelte";
 import type { Preferences } from "./preferences.svelte";
 import { canExtract } from "./rowState";
+import { Stalls } from "./stalls.svelte";
 import type {
   AddUrlArgs,
   AddUrlResult,
@@ -35,6 +36,7 @@ const SEARCH_LIMIT = 200;
 const SEARCH_DELAY_MS = 120;
 const UNDO_MS = 8000;
 const LOG_LINES = 40;
+const RETRY_MS = 3000;
 
 interface BenchWindow {
   __downdeckBenchFlushSamples?: number[];
@@ -49,6 +51,14 @@ export class Deck {
   /** What is done with a file now, such as "Extracting". */
   readonly doing = new SvelteMap<string, string>();
   readonly #coalescer = new FrameProgressCoalescer();
+  /** Which running downloads get no data. */
+  readonly stalls = new Stalls({
+    excused: () => this.connection.state !== "connected" || this.stats.effectiveMaxBps === 0,
+    ask: () => void this.loadStats(),
+    onStill: () => {
+      if (this.stats.globalBps > 0) this.stats = { ...this.stats, globalBps: 0 };
+    },
+  });
 
   connection = $state<ConnectionState>({ state: "starting" });
   stats = $state<StatsView>({
@@ -115,6 +125,7 @@ export class Deck {
   #frame: number | null = null;
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #undoTimer: ReturnType<typeof setTimeout> | undefined;
+  #retryTimer: ReturnType<typeof setTimeout> | undefined;
   #loadingMore = false;
   #refetching = false;
   /** The newest request for the list. The answer to an older one is dropped. */
@@ -207,6 +218,7 @@ export class Deck {
   async load(sameView = false): Promise<void> {
     if (!sameView) this.#viewChanged = true;
     const request = ++this.#request;
+    clearTimeout(this.#retryTimer);
     try {
       if (this.searching) {
         const found = await api.searchHistory({
@@ -224,7 +236,9 @@ export class Deck {
       }
       this.loaded = true;
     } catch {
-      // What is shown stays when the daemon does not answer.
+      // What is shown stays, until the daemon answers. Nothing else would ask it again.
+      if (request !== this.#request) return;
+      this.#retryTimer = setTimeout(() => void this.load(true), RETRY_MS);
     }
   }
 
@@ -256,6 +270,7 @@ export class Deck {
       return;
     }
     this.#request += 1;
+    clearTimeout(this.#retryTimer);
     this.#show(payload.items, payload.nextCursor);
     this.loaded = true;
   }
@@ -314,6 +329,7 @@ export class Deck {
     this.#dropEvicted();
     for (const [id, row] of this.cache.rows) {
       if (this.rowMap.get(id) !== row) this.rowMap.set(id, row);
+      this.stalls.follow(row);
     }
   }
 
@@ -423,51 +439,56 @@ export class Deck {
   }
 
   async togglePause(row: DownloadRow): Promise<void> {
-    try {
-      if (["Paused", "Failed", "AwaitingRefresh"].includes(row.state)) {
-        await api.resumeDownload(row.id);
-      } else if (row.state !== "Completed" && row.state !== "Cancelled") {
-        await api.pauseDownload(row.id);
-      }
-      await this.loadStats();
-    } catch {
-      this.#notices.show("Action failed.", "err");
-    }
+    if (["Paused", "Failed", "AwaitingRefresh"].includes(row.state)) await this.resume([row.id]);
+    else if (row.state !== "Completed" && row.state !== "Cancelled") await this.pause([row.id]);
+  }
+
+  /** Does the same with each download, and says why the first one failed. */
+  async #each<T>(
+    items: readonly T[],
+    failed: string,
+    run: (item: T) => Promise<unknown>,
+  ): Promise<void> {
+    const failures: unknown[] = [];
+    for (const item of items) await run(item).catch((err: unknown) => failures.push(err));
+    if (failures.length > 0) this.#notices.show(messageOf(failures[0], failed), "err");
   }
 
   async resume(ids: readonly string[]): Promise<void> {
-    for (const id of ids) await api.resumeDownload(id).catch(() => {});
+    await this.#each(ids, "Could not resume the download.", (id) => api.resumeDownload(id));
     await this.loadStats();
   }
 
   /** Loads complete or cancelled downloads once more. Complete files stay. */
   async again(ids: readonly string[]): Promise<void> {
-    let failure: unknown;
-    for (const id of ids) await api.resumeDownload(id, true).catch((err: unknown) => (failure = err));
-    if (failure) this.#notices.show(messageOf(failure, "Could not download it again."), "err");
+    await this.#each(ids, "Could not download it again.", (id) => api.resumeDownload(id, true));
     await this.refresh();
   }
 
   async pause(ids: readonly string[]): Promise<void> {
-    for (const id of ids) await api.pauseDownload(id).catch(() => {});
+    await this.#each(ids, "Could not pause the download.", (id) => api.pauseDownload(id));
     await this.loadStats();
   }
 
   /** Moves downloads in the waiting line. They keep their order among each other. */
   async arrange(ids: readonly string[], place: LinePlace): Promise<void> {
-    for (const id of place === "first" ? [...ids].reverse() : ids) {
-      await api.changeDownload(id, { place }).catch(() => {});
-    }
+    await this.#each(
+      place === "first" ? [...ids].reverse() : ids,
+      "Could not change the order.",
+      (id) => api.changeDownload(id, { place }),
+    );
     await Promise.all([this.loadStats(), this.load(true)]);
   }
 
   async stopSharing(rows: readonly DownloadRow[]): Promise<void> {
-    for (const { id } of rows) await api.changeDownload(id, { seedRatio: 0 }).catch(() => {});
+    await this.#each(rows, "Could not stop the sharing.", ({ id }) =>
+      api.changeDownload(id, { seedRatio: 0 }),
+    );
     await this.load(true);
   }
 
   async cancel(ids: readonly string[]): Promise<void> {
-    for (const id of ids) await api.cancelDownload(id, true).catch(() => {});
+    await this.#each(ids, "Could not cancel the download.", (id) => api.cancelDownload(id, true));
     await this.refresh();
   }
 
@@ -485,14 +506,10 @@ export class Deck {
 
   /** Ends the work on these files, or keeps them from being extracted later. */
   async stopWork(rows: readonly DownloadRow[]): Promise<void> {
-    for (const { id, state } of rows) {
-      try {
-        await api.workOnMedia(id, { kind: "stop" });
-        if (state !== "Completed") this.#patch(id, { extract: false });
-      } catch {
-        this.#notices.show("Action failed.", "err");
-      }
-    }
+    await this.#each(rows, "Could not stop this work.", async ({ id, state }) => {
+      await api.workOnMedia(id, { kind: "stop" });
+      if (state !== "Completed") this.#patch(id, { extract: false });
+    });
   }
 
   async restartFromZero(id: string): Promise<void> {
@@ -539,11 +556,27 @@ export class Deck {
 
   #commitRemoval(): void {
     clearTimeout(this.#undoTimer);
-    for (const id of this.undo?.ids ?? []) {
-      // Not removed: it comes back with the next reading of the list.
-      void api.deleteDownload(id).catch(() => this.#removed.delete(id));
-    }
+    if (this.undo) void this.#delete(this.undo.ids);
     this.undo = null;
+  }
+
+  /** Those that the daemon keeps come back into the list, and the user learns why. */
+  async #delete(ids: readonly string[]): Promise<void> {
+    const failures: unknown[] = [];
+    await Promise.all(
+      ids.map((id) =>
+        api.deleteDownload(id).catch((err: unknown) => {
+          // Something else has removed it already.
+          if ((err as { status?: number } | null)?.status === 404) return;
+          this.#removed.delete(id);
+          failures.push(err);
+        }),
+      ),
+    );
+    if (failures.length === 0) return;
+    const what = failures.length === 1 ? "1 item was" : `${failures.length} items were`;
+    this.#notices.show(`${what} not removed. ${messageOf(failures[0], "Please try again.")}`, "err");
+    await this.load(true);
   }
 
   undoRemoval(): void {
@@ -612,6 +645,12 @@ export class Deck {
   /** Collects progress and draws it once per frame. */
   progress(payload: ProgressPayload): void {
     this.#coalescer.push(payload);
+    this.stalls.heard();
+    for (const { id, downloadedBytes } of payload.items) {
+      // The last news can come after the state.
+      const state = this.cache.rows.get(id)?.state ?? "Running";
+      if (state === "Running") this.stalls.saw(id, downloadedBytes, true);
+    }
     this.#frame ??= requestAnimationFrame(() => {
       this.#frame = null;
       this.#flush();
@@ -731,6 +770,7 @@ export class Deck {
         break;
       case "removed":
         this.#removed.add(evt.id);
+        this.stalls.forget(evt.id);
         this.cache.remove([evt.id]);
         this.#sync();
         if (this.selection.ids.has(evt.id)) this.selection = createSelection();
@@ -782,13 +822,17 @@ export class Deck {
     if (status === "needs_password") {
       tell(row && { label: "Enter password…", run: () => this.onExtract(row) });
     } else if (good) {
-      tell({ label: "Show", run: () => void api.revealInFolder(id).catch(() => {}) });
+      const failed = "Could not show the file in its folder.";
+      const show = () => void this.#notices.attempt(api.revealInFolder(id), failed);
+      tell({ label: "Show", run: show });
     } else {
       tell();
     }
   }
 
   #changed(id: string, state: DownloadState): void {
+    this.stalls.forget(id);
+    if (state === "Running") this.stalls.saw(id, this.cache.rows.get(id)?.downloadedBytes ?? 0);
     this.onChanged(id);
     void this.loadStats({ id, state });
   }
@@ -833,5 +877,9 @@ export class Deck {
     if (this.#frame !== null) cancelAnimationFrame(this.#frame);
     clearTimeout(this.#searchTimer);
     clearTimeout(this.#undoTimer);
+    clearTimeout(this.#retryTimer);
+    // An answer that is still on its way starts nothing any more.
+    this.#request += 1;
+    this.stalls.destroy();
   }
 }
