@@ -22,11 +22,13 @@ use tokio::io::AsyncSeekExt as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::hooks::{Hooks, check_end};
+use crate::hooks::{Hooks, ProgressFloor, STEP_TIMEOUT, check_end, step};
 use crate::sftp::known_hosts::{HostKeyCheck, KnownHostsStore};
 
 const DEFAULT_SFTP_PORT: u16 = 22;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Shorter than the time after which the silence of the server ends the session.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 
 /// Parsed `sftp://[user@]host[:port]/path` descriptor (passwords in URLs forbidden).
@@ -138,6 +140,7 @@ impl From<NetError> for SftpError {
         match err {
             NetError::SsrfBlocked(msg) => Self::SsrfBlocked(msg),
             NetError::VpnKillSwitchTriggered(msg) => Self::KillSwitch(msg),
+            NetError::Cancelled => Self::Cancelled,
             other => Self::Net(other),
         }
     }
@@ -311,7 +314,12 @@ impl SftpClient {
         part_os.push(PARTIAL_FILE_EXTENSION);
         let part_path = PathBuf::from(part_os);
 
-        let tcp = connector.dial(&target.host, target.port).await?;
+        // The connector has a limit of its own for each address.
+        let dial = connector.dial(&target.host, target.port);
+        let tcp = cancel
+            .run_until_cancelled(dial)
+            .await
+            .ok_or(SftpError::Cancelled)??;
         let verdict = Arc::new(Mutex::new(None));
         let handler = StrictHostKeyHandler {
             host: target.host.clone(),
@@ -321,10 +329,13 @@ impl SftpClient {
         };
         let ssh_cfg = Arc::new(Config {
             inactivity_timeout: Some(DEFAULT_CONNECT_TIMEOUT * 3),
+            // Nothing is read while the transfers are on hold. The answers keep the session open.
+            keepalive_interval: Some(KEEPALIVE_INTERVAL),
             ..Config::default()
         });
 
-        let mut session = match client::connect_stream(ssh_cfg, tcp, handler).await {
+        let connect = client::connect_stream(ssh_cfg, tcp, handler);
+        let mut session = match step(&cancel, STEP_TIMEOUT, connect).await {
             Ok(s) => s,
             Err(err) => {
                 // Convert rejected host key into explicit structured error BEFORE any auth was sent.
@@ -363,7 +374,7 @@ impl SftpClient {
                         HostKeyCheck::Trusted { .. } => {}
                     }
                 }
-                return Err(err.into());
+                return Err(err);
             }
         };
 
@@ -379,9 +390,9 @@ impl SftpClient {
         // Authenticate ONLY after host key is verified as Trusted.
         let auth_res = match &cfg.auth {
             SftpAuth::Password { username, password } => {
-                session
-                    .authenticate_password(username.as_str(), password.expose_secret())
-                    .await?
+                let login =
+                    session.authenticate_password(username.as_str(), password.expose_secret());
+                step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, login).await?
             }
             SftpAuth::PrivateKey {
                 username,
@@ -391,22 +402,31 @@ impl SftpClient {
                 let pass = passphrase.as_ref().map(|p| p.expose_secret().as_str());
                 let key = decode_secret_key(private_key_openssh.expose_secret(), pass)
                     .map_err(|e| SftpError::KeyError(e.to_string()))?;
-                let hash_alg = session.best_supported_rsa_hash().await?.flatten();
-                let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
-                session
-                    .authenticate_publickey(username.as_str(), key_with_alg)
-                    .await?
+                let login = async {
+                    let hash_alg = session.best_supported_rsa_hash().await?.flatten();
+                    let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+                    session
+                        .authenticate_publickey(username.as_str(), key_with_alg)
+                        .await
+                };
+                step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, login).await?
             }
         };
         if !matches!(auth_res, AuthResult::Success) {
             return Err(SftpError::AuthFailed);
         }
 
-        let channel = session.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        let sftp = SftpSession::new(channel.into_stream()).await?;
+        let open = async {
+            let channel = session.channel_open_session().await?;
+            channel.request_subsystem(true, "sftp").await?;
+            Ok::<_, russh::Error>(channel)
+        };
+        let channel = step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, open).await?;
+        let start = SftpSession::new(channel.into_stream());
+        let sftp = step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, start).await?;
 
-        let meta = sftp.metadata(&target.remote_path).await?;
+        let ask = sftp.metadata(&target.remote_path);
+        let meta = step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, ask).await?;
         if let (Some(max_fs), Some(remote_size)) = (volume.max_file_size, meta.size)
             && remote_size > max_fs
         {
@@ -415,13 +435,12 @@ impl SftpClient {
             ))));
         }
 
-        let mut remote_file = sftp
-            .open_with_flags(&target.remote_path, OpenFlags::READ)
-            .await?;
+        let open = sftp.open_with_flags(&target.remote_path, OpenFlags::READ);
+        let mut remote_file = step::<_, _, SftpError>(&cancel, STEP_TIMEOUT, open).await?;
 
         let resume_offset = if cfg.resume && part_path.is_file() {
             let local_len = fs::metadata(&part_path)?.len();
-            if meta.size.is_some_and(|sz| local_len < sz) {
+            if meta.size.is_some_and(|sz| local_len <= sz) {
                 local_len
             } else {
                 0
@@ -445,11 +464,12 @@ impl SftpClient {
 
         let mut write_pos = resume_offset;
         let mut buf = vec![0u8; STREAM_BUF_BYTES];
+        let mut floor = ProgressFloor::default();
         loop {
             cfg.hooks.report(write_pos, meta.size);
             let n = cfg
                 .hooks
-                .read(&mut remote_file, &mut buf, &cancel)
+                .read(&mut remote_file, &mut buf, &mut floor, &cancel)
                 .await
                 .ok_or(SftpError::Cancelled)??;
             if n == 0 {

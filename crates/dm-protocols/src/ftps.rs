@@ -26,11 +26,14 @@ use suppaftp::types::FileType;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::hooks::{Hooks, check_end};
+use crate::hooks::{Hooks, ProgressFloor, STEP_TIMEOUT, check_end, step};
 
 const DEFAULT_FTP_PORT: u16 = 21;
 const DEFAULT_FTPS_PORT: u16 = 990;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the server may take to confirm the end of the file.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 
 /// Parsed `ftps://` or `ftp://` URL (passwords inside URLs forbidden).
@@ -142,6 +145,7 @@ impl From<NetError> for FtpsError {
         match err {
             NetError::SsrfBlocked(msg) => Self::SsrfBlocked(msg),
             NetError::VpnKillSwitchTriggered(msg) => Self::KillSwitch(msg),
+            NetError::Cancelled => Self::Cancelled,
             other => Self::Net(other),
         }
     }
@@ -295,29 +299,36 @@ pub async fn download_ftps_with_resolver(
     part_os.push(PARTIAL_FILE_EXTENSION);
     let part_path = PathBuf::from(part_os);
 
-    let tcp = connector.dial(&target.host, target.port).await?;
+    // The connector has a limit of its own for each address.
+    let dial = || cancel.run_until_cancelled(connector.dial(&target.host, target.port));
+    let tcp = dial().await.ok_or(FtpsError::Cancelled)??;
     let tls_config = build_rustls_client_config(&cfg.tls_roots, &[])?;
     let tls_connector = AsyncRustlsConnector::from(TlsConnector::from(Arc::new(tls_config)));
 
     let (mut stream, tls_used) = if target.implicit_tls {
-        let s = AsyncRustlsFtpStream::connect_secure_implicit_with_stream(
+        let connect = AsyncRustlsFtpStream::connect_secure_implicit_with_stream(
             tcp,
             tls_connector,
             &target.host,
-        )
-        .await?;
+        );
+        let s = step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, connect).await?;
         (s, true)
     } else {
-        let plain = ImplAsyncFtpStream::connect_with_stream(tcp).await?;
-        match plain.into_secure(tls_connector, &target.host).await {
+        let connect = ImplAsyncFtpStream::connect_with_stream(tcp);
+        let plain = step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, connect).await?;
+        // Silence is no refusal of TLS, so it is an error of its own.
+        let secure =
+            async { Ok::<_, NetError>(plain.into_secure(tls_connector, &target.host).await) };
+        match step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, secure).await? {
             Ok(secured) => (secured, true),
             Err(err) => {
                 if !cfg.allow_plaintext_ftp {
                     return Err(FtpsError::TlsRequired(err.to_string()));
                 }
                 // Reconnect cleanly for explicit opt-in plaintext FTP (keeping NIC binding!).
-                let tcp2 = connector.dial(&target.host, target.port).await?;
-                let s = ImplAsyncFtpStream::connect_with_stream(tcp2).await?;
+                let tcp2 = dial().await.ok_or(FtpsError::Cancelled)??;
+                let connect = ImplAsyncFtpStream::connect_with_stream(tcp2);
+                let s = step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, connect).await?;
                 (s, false)
             }
         }
@@ -370,15 +381,15 @@ pub async fn download_ftps_with_resolver(
 
     let effective_user = target.username.as_deref().unwrap_or(cfg.username.as_str());
     reject_ftp_crlf("username", effective_user)?;
-    stream
-        .login(effective_user, cfg.password.expose_secret())
-        .await?;
-    stream.transfer_type(FileType::Binary).await?;
+    let login = stream.login(effective_user, cfg.password.expose_secret());
+    step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, login).await?;
+    let binary = stream.transfer_type(FileType::Binary);
+    step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, binary).await?;
 
-    let remote_size = stream
-        .size(&target.remote_path)
-        .await
-        .ok()
+    // Some servers do not know this command.
+    let size = async { Ok::<_, NetError>(stream.size(&target.remote_path).await.ok()) };
+    let remote_size = step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, size)
+        .await?
         .map(|sz| sz as u64);
     if let (Some(max_fs), Some(sz)) = (volume.max_file_size, remote_size)
         && sz > max_fs
@@ -390,7 +401,7 @@ pub async fn download_ftps_with_resolver(
 
     let resume_offset = if cfg.resume && part_path.is_file() {
         let local_len = fs::metadata(&part_path)?.len();
-        if remote_size.is_some_and(|sz| local_len < sz) {
+        if remote_size.is_some_and(|sz| local_len <= sz) {
             local_len
         } else {
             0
@@ -399,10 +410,13 @@ pub async fn download_ftps_with_resolver(
         0
     };
 
-    if resume_offset > 0 {
+    // The server stopped before it had confirmed the end.
+    let complete = resume_offset > 0 && remote_size == Some(resume_offset);
+    if resume_offset > 0 && !complete {
         let usize_off = usize::try_from(resume_offset).unwrap_or(0);
         if usize_off > 0 {
-            stream.resume_transfer(usize_off).await?;
+            let resume = stream.resume_transfer(usize_off);
+            step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, resume).await?;
         }
     }
 
@@ -413,25 +427,41 @@ pub async fn download_ftps_with_resolver(
         .truncate(resume_offset == 0)
         .open(&part_path)?;
 
-    let mut data_stream = stream.retr_as_stream(&target.remote_path).await?;
     let mut write_pos = resume_offset;
-    let mut buf = vec![0u8; STREAM_BUF_BYTES];
-    loop {
+    if complete {
         cfg.hooks.report(write_pos, remote_size);
-        let n = cfg
-            .hooks
-            .read(&mut data_stream, &mut buf, &cancel)
-            .await
-            .ok_or(FtpsError::Cancelled)??;
-        if n == 0 {
-            break;
+    } else {
+        let open = stream.retr_as_stream(&target.remote_path);
+        let mut data_stream = step::<_, _, FtpsError>(&cancel, STEP_TIMEOUT, open).await?;
+        let mut buf = vec![0u8; STREAM_BUF_BYTES];
+        let mut floor = ProgressFloor::default();
+        loop {
+            cfg.hooks.report(write_pos, remote_size);
+            let read = cfg
+                .hooks
+                .read(&mut data_stream, &mut buf, &mut floor, &cancel)
+                .await
+                .ok_or(FtpsError::Cancelled)?;
+            let n = match read {
+                // Everything is here, however the server ends the connection.
+                Err(_) if remote_size == Some(write_pos) => 0,
+                read => read?,
+            };
+            if n == 0 {
+                break;
+            }
+            dm_platform::write_all_at_offset(&out, write_pos, &buf[..n])?;
+            write_pos = write_pos.saturating_add(n as u64);
         }
-        dm_platform::write_all_at_offset(&out, write_pos, &buf[..n])?;
-        write_pos = write_pos.saturating_add(n as u64);
+        check_end(write_pos, remote_size)?;
+        let finish = data_stream.finish();
+        let confirmed = step::<_, _, FtpsError>(&cancel, FINISH_TIMEOUT, finish).await;
+        // Without a size, only the server knows whether this was the whole file.
+        if remote_size != Some(write_pos) {
+            confirmed?;
+        }
     }
-    check_end(write_pos, remote_size)?;
-    data_stream.finish().await?;
-    let _ = stream.quit().await;
+    let _ = step::<_, _, FtpsError>(&cancel, QUIT_TIMEOUT, stream.quit()).await;
 
     out.sync_all()?;
     drop(out);
