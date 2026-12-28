@@ -27,6 +27,9 @@ const MAX_CONNECTIONS: usize = 128;
 /// `yt-dlp` gives up a connection that is silent for 20 s. So a piece waits no longer than this,
 /// however low the limit is. While all downloads are on hold, only a trickle passes.
 const MAX_PIECE_WAIT: Duration = Duration::from_secs(10);
+/// A server that is silent for this long is gone. `yt-dlp` waits only 20 s for an answer, and a
+/// connection that it keeps for later is opened again. Its FFmpeg would wait for ever.
+const SILENCE_TIMEOUT: Duration = Duration::from_mins(5);
 const PIECE_BYTES: usize = 16 * 1024;
 
 /// What the program may do.
@@ -152,7 +155,8 @@ async fn bring(
 ) -> io::Result<()> {
     let mut piece = vec![0; PIECE_BYTES];
     loop {
-        let bytes = from.read(&mut piece).await?;
+        let read = tokio::time::timeout(SILENCE_TIMEOUT, from.read(&mut piece));
+        let bytes = read.await??;
         if bytes == 0 {
             return to.shutdown().await;
         }
@@ -344,6 +348,32 @@ mod tests {
         drop(guard);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(addr).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_is_given_up_but_a_quiet_one_is_not() {
+        let (mut server, mut from) = tokio::io::duplex(64);
+        let (mut to, mut client) = tokio::io::duplex(64);
+        let rules = GuardRules::default();
+        let quiet = Duration::from_secs(299);
+        let started = tokio::time::Instant::now();
+        let talk = async {
+            for _ in 0..3 {
+                tokio::time::sleep(quiet).await;
+                server.write_all(b"x").await.unwrap();
+            }
+        };
+        let bring = tokio::time::timeout(
+            Duration::from_secs(3_600),
+            bring(&mut from, &mut to, &rules),
+        );
+        let (ended, ()) = tokio::join!(bring, talk);
+        let error = ended.expect("it waits for ever").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), quiet * 3 + SILENCE_TIMEOUT);
+        let mut passed = [0; 3];
+        client.read_exact(&mut passed).await.unwrap();
+        assert_eq!(&passed, b"xxx");
     }
 
     /// Sends `answer` to everybody and closes.
