@@ -277,6 +277,16 @@ describe("Popup accessibility & controls", () => {
     expect(text).not.toMatch(/browser kept/);
   });
 
+  it("says that the links of a page could not be read, and nothing of a link", async () => {
+    const reason = "The links of this page cannot be read.";
+    sendMessage.mockImplementation(async () => ({
+      ...mockSnapshot,
+      log: [{ ts: 1, outcome: "fail_open", reason, fromMenu: true }],
+    }));
+    render(PopupApp);
+    expect((await screen.findByText(new RegExp(reason))).textContent?.trim()).toBe(reason);
+  });
+
   it.each([
     ["host_error", /Something did not work in Downdeck\./],
     ["confirm_timeout", /did not start in time/],

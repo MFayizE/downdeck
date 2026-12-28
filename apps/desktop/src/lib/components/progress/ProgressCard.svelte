@@ -27,6 +27,8 @@
     segments,
     workers = 0,
     doing,
+    still = false,
+    noData = "",
     open,
     details,
     busy,
@@ -40,6 +42,10 @@
     workers?: number | undefined;
     /** What is done with the complete file now. */
     doing?: string | undefined;
+    /** Nothing has come for a while, so the last speed is not true any more. */
+    still?: boolean;
+    /** What to say about that. */
+    noData?: string;
     open: boolean;
     details: boolean;
     busy: boolean;
@@ -83,7 +89,7 @@
   });
   const pace = $derived.by(() => {
     if (complete) return formatBytes(total ?? row.downloadedBytes);
-    if (!running || !row.speedBps) return "";
+    if (!running || still || !row.speedBps) return "";
     return [formatSpeed(row.speedBps), row.etaSecs != null && `${formatEta(row.etaSecs)} left`]
       .filter(Boolean)
       .join(" · ");
@@ -145,7 +151,7 @@
           {#if complete && !doing}<span class="ok"><Icon name="check" size={16} /></span>{/if}
           {headline}
         </strong>
-        <span class="pace">{pace}</span>
+        <span class="pace" class:warning={noData}>{noData || pace}</span>
       </div>
       {#if total}
         <FileMap
@@ -188,7 +194,7 @@
             </dd>
           {/if}
         </dl>
-        <Connections {segments} totalBytes={total} />
+        <Connections {segments} {still} totalBytes={total} />
       </div>
     {/if}
 
@@ -224,7 +230,13 @@
     <button type="button" class="short" aria-expanded="false" onclick={onOpen}>
       <span class="kind"><Icon name={fileIcon(row)} size={16} /></span>
       <span class="ellipsis" title={row.filename}>{row.filename}</span>
-      <span class="status"><StatusCell {row} {doing} /></span>
+      <span class="status">
+        {#if noData}
+          <span class="ellipsis warning">{noData}</span>
+        {:else}
+          <StatusCell {row} {doing} />
+        {/if}
+      </span>
     </button>
   {/if}
 </article>
@@ -290,13 +302,13 @@
   .danger {
     color: var(--status-danger);
   }
-  .warning {
-    color: var(--status-warning);
-  }
   .pace {
     color: var(--text-secondary);
     font-size: var(--fs-sm);
     font-weight: var(--fw-medium);
+  }
+  .warning {
+    color: var(--status-warning);
   }
   .disclosure {
     display: inline-flex;

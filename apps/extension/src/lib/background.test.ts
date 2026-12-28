@@ -535,6 +535,50 @@ describe("the start of Downdeck", () => {
     });
   });
 
+  it("corrects the failure when the answer comes late", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { state, browser } = await start();
+      const colour = vi.spyOn(browser.action, "setBadgeBackgroundColor");
+      const answer: Array<() => void> = [];
+      const connect = browser.runtime.connectNative;
+      browser.runtime.connectNative = () => {
+        const port = connect();
+        const post = port.postMessage;
+        port.postMessage = (request) => {
+          if (request.op !== "enqueue") return post(request);
+          answer.push(() => port.onMessage.fire({ v: 1, rid: request.rid, ok: true, ...takes("yes")(request) }));
+        };
+        return port;
+      };
+      state.host = () => ({ daemon: { state: "online" } });
+      browser.contextMenus.onClicked.fire({ menuItemId: "downdeck_menu_download", linkUrl: FILE }, PAGE.tab);
+      await vi.advanceTimersByTimeAsync(3500);
+      const data = browser.storage.session.data;
+      expect(data.downdeck_handoff_log_v1).toMatchObject([{ outcome: "fail_open", reason: "timeout", fromMenu: true }]);
+      const wrong = colour.mock.lastCall;
+      expect(answer).toHaveLength(1);
+      answer[0]!();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(data.downdeck_handoff_log_v1).toMatchObject([{ outcome: "committed" }, { outcome: "fail_open" }]);
+      expect(await send({ type: "get_snapshot" }, OWN)).toMatchObject({ recent: [{ id: "d1", filename: "42" }] });
+      expect(colour.mock.lastCall).not.toEqual(wrong);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["downdeck_menu_capture_page", "downdeck_menu_capture_selection"])("says when a page does not let its links be read: %s", async (menuItemId) => {
+    const { browser } = await start();
+    const badge = vi.spyOn(browser.action, "setBadgeText");
+    browser.contextMenus.onClicked.fire({ menuItemId }, PAGE.tab);
+    await settle();
+    expect(browser.storage.session.data.downdeck_handoff_log_v1).toMatchObject([
+      { outcome: "fail_open", reason: "The links of this page cannot be read.", fromMenu: true },
+    ]);
+    expect(badge).toHaveBeenLastCalledWith({ text: "!" });
+  });
+
   it("shows the list of videos for one without an address of its own", async () => {
     const { state, browser } = await start();
     const srcUrl = "blob:https://example.com/0123";

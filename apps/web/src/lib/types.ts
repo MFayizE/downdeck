@@ -57,6 +57,8 @@ export interface StatsResponse {
   global_bps: number;
   active: number;
   queued: number;
+  /** The speed limit of now. `0`: the schedule holds every download. */
+  effective_max_bps?: number;
 }
 
 export interface Health {

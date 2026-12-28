@@ -6,9 +6,12 @@
   /** What each connection loads now. The parts that are complete are left out. */
   let {
     segments,
+    still = false,
     totalBytes,
   }: {
     segments: readonly (SegmentProgressView | SegmentViewDto)[];
+    /** The last speeds are not true any more. */
+    still?: boolean;
     totalBytes: number | null;
   } = $props();
 
@@ -43,7 +46,7 @@
                 </span>
               </span>
             </td>
-            <td class="num">{part.bps > 0 ? formatSpeed(part.bps) : "waits"}</td>
+            <td class="num">{part.bps > 0 && !still ? formatSpeed(part.bps) : "waits"}</td>
           </tr>
         {/each}
       </tbody>

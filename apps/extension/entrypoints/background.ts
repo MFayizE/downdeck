@@ -5,7 +5,7 @@ import { badgeTitle, computeBadge, type BadgeMark } from "../src/lib/badge";
 import { classify, parseHttpUrl, parseMagnet } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
 import { readConsentedHeaders, readSiteLogin, type CredentialApi } from "../src/lib/credentials";
-import { TOO_OLD_FOR_MAGNETS } from "../src/lib/failure";
+import { PAGE_NOT_READ, TOO_OLD_FOR_MAGNETS } from "../src/lib/failure";
 import { reloadIfOutdated } from "../src/lib/freshCode";
 import { executeHandoff } from "../src/lib/handoff";
 import { sendLinkGrabberBatches, type GrabberItem } from "../src/lib/linkgrabber";
@@ -917,21 +917,28 @@ async function captureTabToLinkGrabber(tabId: number, mode: "page" | "selection"
   }
 }
 
+/** A link or a page from the menu. The popup says what became of the last one. */
+async function noteMenu(failed?: string): Promise<void> {
+  void updateBadge(failed === undefined ? "ok" : "error");
+  const outcome = failed === undefined ? "committed" : "fail_open";
+  await appendLog({ ts: Date.now(), outcome, reason: failed ?? "menu", fromMenu: true });
+}
+
+/** Nothing else is open that could say why no page with links comes. */
+async function captureFromMenu(tabId: number, mode: "page" | "selection"): Promise<void> {
+  if (!(await captureTabToLinkGrabber(tabId, mode))) await noteMenu(PAGE_NOT_READ);
+}
+
 async function enqueueContextMenuUrl(
   rawUrl: string,
   referrer: string | undefined,
   tabId: number,
   forceCreds: boolean,
 ): Promise<void> {
-  const note = async (failed?: string): Promise<void> => {
-    void updateBadge(failed === undefined ? "ok" : "error");
-    const outcome = failed === undefined ? "committed" : "fail_open";
-    await appendLog({ ts: Date.now(), outcome, reason: failed ?? "menu", fromMenu: true });
-  };
   const magnet = parseMagnet(rawUrl);
   const parsed = parseHttpUrl(rawUrl);
   if (!magnet && !parsed) {
-    await note(/^(https?|magnet):/i.test(rawUrl) ? "invalid_url" : "unsupported_scheme");
+    await noteMenu(/^(https?|magnet):/i.test(rawUrl) ? "invalid_url" : "unsupported_scheme");
     return;
   }
   // Nothing of the page goes with a magnet link: it leads to strangers and not to a site.
@@ -958,14 +965,7 @@ async function enqueueContextMenuUrl(
     }
     name = parsed.pathname.split("/").pop() || host;
   }
-  try {
-    const reply = await requestStarting(
-      "enqueue",
-      { source: "context_menu", items: [item] },
-      3_000,
-      undefined,
-      startDaemon,
-    );
+  const answered = async (reply: NativeReply): Promise<void> => {
     const accepted = Array.isArray(reply.accepted) ? reply.accepted : [];
     if (accepted.length > 0) {
       const first = accepted[0] as { id?: string; state?: string };
@@ -977,14 +977,28 @@ async function enqueueContextMenuUrl(
           ts: Date.now(),
         });
       }
-      await note();
+      await noteMenu();
     } else {
       const rejected = Array.isArray(reply.rejected) ? reply.rejected : [];
       const code = (rejected[0] as { code?: string } | undefined)?.code ?? "daemon_error";
-      await note(magnet && code === "unsupported_scheme" ? TOO_OLD_FOR_MAGNETS : code);
+      await noteMenu(magnet && code === "unsupported_scheme" ? TOO_OLD_FOR_MAGNETS : code);
     }
+  };
+  // An answer can come while the failure is still being noted. It has the last word.
+  let failure = Promise.resolve();
+  try {
+    await answered(
+      await requestStarting(
+        "enqueue",
+        { source: "context_menu", items: [item] },
+        3_000,
+        (late) => void failure.then(() => answered(late)),
+        startDaemon,
+      ),
+    );
   } catch (error) {
-    await note(error instanceof NativeClientError ? error.code : "host_error");
+    failure = noteMenu(error instanceof NativeClientError ? error.code : "host_error");
+    await failure;
   }
 }
 
@@ -1157,9 +1171,9 @@ export default defineBackground(() => {
     } else if (info.menuItemId === MENU_DOWNLOAD_CREDS) {
       if (info.linkUrl) void enqueueContextMenuUrl(info.linkUrl, info.pageUrl, tabId, true);
     } else if (info.menuItemId === MENU_CAPTURE_PAGE && tabId >= 0) {
-      void captureTabToLinkGrabber(tabId, "page");
+      void captureFromMenu(tabId, "page");
     } else if (info.menuItemId === MENU_CAPTURE_SEL && tabId >= 0) {
-      void captureTabToLinkGrabber(tabId, "selection");
+      void captureFromMenu(tabId, "selection");
     } else if (info.menuItemId === MENU_REFRESH) {
       void browser.action.openPopup?.().catch(() => {});
     }

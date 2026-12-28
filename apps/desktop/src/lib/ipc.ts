@@ -146,23 +146,6 @@ export const api = {
   setInspectedDownload: (id: string | null) =>
     invoke<void>("set_inspected_download", { args: { id } }),
   toggleDropBasket: () => invoke<boolean>("toggle_drop_basket"),
-  closeDropBasket: () => invoke<void>("close_drop_basket"),
-  getBasketRecent: () => invoke<BasketRecentView>("get_basket_recent"),
-  // The window that asks where to save browser downloads (`save` only).
-  getSavePrompt: () => invoke<SavePromptView>("get_save_prompt"),
-  pickSaveFolder: () => invoke<{ path: string | null }>("pick_save_folder"),
-  finishSavePrompt: (args: FinishSaveArgs) => invoke<void>("finish_save_prompt", { args }),
-  discardSavePrompt: () => invoke<void>("discard_save_prompt"),
-  // The window with the progress of new downloads (`progress` only).
-  getProgressWindow: () => invoke<ProgressWindowView>("get_progress_window"),
-  arrangeProgressWindow: (args: ArrangeProgressArgs) =>
-    invoke<void>("arrange_progress_window", { args }),
-  setProgressOptions: (args: { closeWhenDone?: boolean; show?: boolean }) =>
-    invoke<void>("set_progress_options", { args }),
-  /** Takes one download out of the window. `null` closes it. The downloads go on. */
-  dismissProgress: (id: string | null) => invoke<void>("dismiss_progress", { args: { id } }),
-  openDowndeck: () => invoke<void>("open_downdeck"),
-  setSpeedLimit: (maxBps: number | null) => invoke<void>("set_speed_limit", { args: { maxBps } }),
   pauseAll: () => invoke<{ affected: number }>("pause_all"),
   resumeAll: () => invoke<{ affected: number }>("resume_all"),
   pickDirectory: () => invoke<{ path: string | null }>("pick_directory"),
@@ -316,17 +299,39 @@ export const api = {
     listen<boolean>("silent-mode-changed", (e) => cb(e.payload)),
   onAskWhereToSaveChanged: (cb: (ask: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("ask-where-to-save-changed", (e) => cb(e.payload)),
-  onSavePromptChanged: (cb: () => void): Promise<UnlistenFn> =>
-    listen("save-prompt-changed", () => cb()),
-  onProgressWindowChanged: (cb: () => void): Promise<UnlistenFn> =>
-    listen("progress-window-changed", () => cb()),
   onShowProgressChanged: (cb: (show: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("show-progress-changed", (e) => cb(e.payload)),
-  onThemeChanged: (cb: (theme: ThemePref) => void): Promise<UnlistenFn> =>
-    listen<ThemePref>("theme-changed", (e) => cb(e.payload)),
   onOpened: (cb: () => void): Promise<UnlistenFn> => listen("opened", () => cb()),
   onPowerCountdown: (cb: (payload: PowerCountdownPayload) => void): Promise<UnlistenFn> =>
     listen<PowerCountdownPayload>("power-countdown", (e) => cb(e.payload)),
   onClipboardUrl: (cb: (payload: { url: string }) => void): Promise<UnlistenFn> =>
     listen<{ url: string }>("clipboard-url", (e) => cb(e.payload)),
+};
+
+/** What only the small windows need. The main window is built without it. */
+export const smallApi = {
+  closeDropBasket: () => invoke<void>("close_drop_basket"),
+  getBasketRecent: () => invoke<BasketRecentView>("get_basket_recent"),
+  // The window that asks where to save browser downloads (`save` only).
+  getSavePrompt: () => invoke<SavePromptView>("get_save_prompt"),
+  pickSaveFolder: () => invoke<{ path: string | null }>("pick_save_folder"),
+  finishSavePrompt: (args: FinishSaveArgs) => invoke<void>("finish_save_prompt", { args }),
+  discardSavePrompt: () => invoke<void>("discard_save_prompt"),
+  // The window with the progress of new downloads (`progress` only).
+  getProgressWindow: () => invoke<ProgressWindowView>("get_progress_window"),
+  arrangeProgressWindow: (args: ArrangeProgressArgs) =>
+    invoke<void>("arrange_progress_window", { args }),
+  setProgressOptions: (args: { closeWhenDone?: boolean; show?: boolean }) =>
+    invoke<void>("set_progress_options", { args }),
+  /** Takes one download out of the window. `null` closes it. The downloads go on. */
+  dismissProgress: (id: string | null) => invoke<void>("dismiss_progress", { args: { id } }),
+  openDowndeck: () => invoke<void>("open_downdeck"),
+  setSpeedLimit: (maxBps: number | null) => invoke<void>("set_speed_limit", { args: { maxBps } }),
+
+  onSavePromptChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("save-prompt-changed", () => cb()),
+  onProgressWindowChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("progress-window-changed", () => cb()),
+  onThemeChanged: (cb: (theme: ThemePref) => void): Promise<UnlistenFn> =>
+    listen<ThemePref>("theme-changed", (e) => cb(e.payload)),
 };

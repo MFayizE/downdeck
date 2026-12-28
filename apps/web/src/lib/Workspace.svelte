@@ -194,7 +194,7 @@
             <span class="total num" role="status">{ws.visible.length.toLocaleString()}</span>
           </div>
           {#if ws.visible.length > 0}
-            <DownloadTable rows={ws.visible} {selectedId} onSelect={(row) => (selectedId = row.id)} />
+            <DownloadTable rows={ws.visible} stalls={ws.stalls} {selectedId} onSelect={(row) => (selectedId = row.id)} />
           {:else}
             <EmptyList {ws} onAdd={() => (adding = true)} />
           {/if}
@@ -203,6 +203,8 @@
           {#key selected.id}
             <DetailPane
               row={selected}
+              still={ws.stalls.isStill(selected)}
+              noData={ws.stalls.note(selected)}
               canControl={ws.canControl}
               onAct={(run, done) => void ws.act(run, done)}
               onRemove={() => (removing = selected)}
