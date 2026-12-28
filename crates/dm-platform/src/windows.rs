@@ -1394,6 +1394,19 @@ pub fn association(
     Ok(Some(text).filter(|text| !text.is_empty()))
 }
 
+/// Call this before `CoInitializeEx` on a thread that ends soon. Without it, the end of that thread
+/// shuts COM down for the whole process, also under other threads that are inside a call of the
+/// shell, and the process crashes in `combase.dll`.
+pub(crate) fn keep_com() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut cookie = ptr::null_mut();
+        // SAFETY: `cookie` is a valid place for one handle. It is never given back on purpose, so COM
+        // stays until the process ends. When this fails, everything is as it was without it.
+        let _ = unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&raw mut cookie) };
+    });
+}
+
 /// Tells Windows to read again which programs open what.
 pub fn associations_changed() {
     use windows_sys::Win32::UI::Shell::{
@@ -1485,6 +1498,7 @@ pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
     from.push(0);
     // The shell wants a thread that it can use as it likes.
     let code = thread::spawn(move || {
+        keep_com();
         // SAFETY: no reserved pointer; matched by `CoUninitialize` when it succeeds.
         let com = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
         let mut operation = SHFILEOPSTRUCTW {
