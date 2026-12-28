@@ -1115,11 +1115,12 @@ fn apply_network_settings(
     Ok(())
 }
 
-/// Spawns the `1 s` background VPN kill-switch watcher (`T28`).
+/// Spawns the `1 s` background VPN kill-switch watcher (`T28`). `on_state` gets the reason once
+/// when the interface goes away, and `None` every second while transfers may run.
 pub fn spawn_vpn_kill_switch_watcher(
     transport: Arc<SecureHttpTransport>,
     shutdown: CancellationToken,
-    on_trip: Arc<dyn Fn(String) + Send + Sync + 'static>,
+    on_state: Arc<dyn Fn(Option<String>) + Send + Sync + 'static>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -1140,7 +1141,7 @@ pub fn spawn_vpn_kill_switch_watcher(
                                 if !tripped {
                                     tripped = true;
                                     warn!(error = %err, "VPN kill-switch triggered; pausing active downloads");
-                                    on_trip(err.to_string());
+                                    on_state(Some(err.to_string()));
                                 }
                             }
                             Ok(Ok(())) => {
@@ -1148,6 +1149,7 @@ pub fn spawn_vpn_kill_switch_watcher(
                                     tripped = false;
                                     info!("bound VPN interface recovered");
                                 }
+                                on_state(None);
                             }
                             Err(join_err) => {
                                 warn!(error = %join_err, "kill-switch interface check did not complete");
@@ -1155,6 +1157,7 @@ pub fn spawn_vpn_kill_switch_watcher(
                         }
                     } else {
                         tripped = false;
+                        on_state(None);
                     }
                 }
             }

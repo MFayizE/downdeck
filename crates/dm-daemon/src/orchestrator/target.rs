@@ -1,6 +1,7 @@
 //! Which file a download writes to, and whether the server sends a file at all.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use dm_core::error::{DbError, NetError};
@@ -19,6 +20,8 @@ const PAGE_ENDINGS: [&str; 5] = ["html", "htm", "xhtml", "shtml", "mhtml"];
 const PAGE_HEAD_BYTES: usize = 1024;
 /// How long the list waits for a look at the files.
 const LOOK_FOR_FILES: Duration = Duration::from_millis(300);
+/// With so many looks still waiting for a drive, no new one starts.
+const MAX_LATE_LOOKS: u8 = 2;
 
 pub(super) const PAGE_INSTEAD_OF_FILE: &str = "This link opens a web page, not a file. The site may want you to sign in first, or the page \
      has its own download button. To save the page itself, give it a name that ends in .html";
@@ -84,6 +87,11 @@ fn is_html(body: &[u8]) -> bool {
 /// Looks whether the files of complete downloads are still there. A drive that sleeps or a network
 /// that is gone must not hold the list back, so what is not known in time stays as it was.
 pub(super) async fn look_for_files(rows: &mut [DownloadSummary]) {
+    /// Looks that did not end in time. Each one holds a thread until its drive answers.
+    static LATE: AtomicU8 = AtomicU8::new(0);
+    if LATE.load(Ordering::Relaxed) >= MAX_LATE_LOOKS {
+        return;
+    }
     let files: Vec<(usize, PathBuf)> = rows
         .iter()
         .enumerate()
@@ -93,14 +101,23 @@ pub(super) async fn look_for_files(rows: &mut [DownloadSummary]) {
     if files.is_empty() {
         return;
     }
-    let look = tokio::task::spawn_blocking(move || {
+    let mut look = tokio::task::spawn_blocking(move || {
         files
             .into_iter()
             .map(|(i, path)| (i, path.exists()))
             .collect::<Vec<_>>()
     });
-    let Ok(Ok(found)) = tokio::time::timeout(LOOK_FOR_FILES, look).await else {
-        return;
+    let found = match tokio::time::timeout(LOOK_FOR_FILES, &mut look).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => return,
+        Err(_) => {
+            LATE.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let _ = look.await;
+                LATE.fetch_sub(1, Ordering::Relaxed);
+            });
+            return;
+        }
     };
     for (i, exists) in found {
         let presence = &mut rows[i].file_presence;

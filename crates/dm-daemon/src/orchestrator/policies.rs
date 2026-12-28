@@ -20,8 +20,9 @@ use dm_protocol::v1::{
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use super::running::Ending;
 use super::streams::Reporter;
-use super::{DownloadManager, RunningTaskEntry, db_to_api_error, now_epoch_ms};
+use super::{DownloadManager, STOP_LIMIT, db_to_api_error, now_epoch_ms};
 use crate::diagnostics::{self, Observation};
 use crate::governor::{ActiveRttSample, EffectiveLimit, SystemSlotClock};
 use crate::metered::MeteredPolicy;
@@ -156,6 +157,9 @@ impl DownloadManager {
             meters.remove(id);
         }
         self.speeds.forget(id);
+    }
+
+    pub(super) fn awake_changed(&self) {
         self.awake_wake.notify_one();
     }
 
@@ -335,14 +339,14 @@ impl DownloadManager {
         }
     }
 
-    async fn pause_for_metered(&self) {
+    async fn pause_for_metered(self: &Arc<Self>) {
         self.interrupt_sharing();
-        let mut taken: Vec<(String, RunningTaskEntry)> = Vec::new();
+        let taken: Vec<String>;
         let mut waiting: Vec<String> = Vec::new();
         {
-            // A download leaves the registry and enters the list under one lock, so that a pause
-            // by the user at the same moment comes either before or after both.
-            let Ok(mut running) = self.running.lock() else {
+            // Under one lock, so that a pause by the user at the same moment comes either before or
+            // after both.
+            let Ok(running) = self.running.lock() else {
                 return;
             };
             if let Ok(mut queue) = self.pending_queue.lock() {
@@ -354,17 +358,12 @@ impl DownloadManager {
                     keep
                 });
             }
-            let ids: Vec<String> = running
-                .keys()
-                .filter(|id| !self.metered.is_overridden(id))
-                .cloned()
+            taken = running
+                .iter()
+                .filter(|(id, entry)| entry.ending.is_none() && !self.metered.is_overridden(id))
+                .map(|(id, _)| id.clone())
                 .collect();
-            for id in ids {
-                if let Some(entry) = running.remove(&id) {
-                    taken.push((id, entry));
-                }
-            }
-            for id in taken.iter().map(|(id, _)| id).chain(&waiting) {
+            for id in taken.iter().chain(&waiting) {
                 self.metered.note_paused(id);
             }
         }
@@ -378,13 +377,15 @@ impl DownloadManager {
         );
         // Saved first: after a crash from here on they are still resumed.
         self.save_metered().await;
-        for (_, entry) in &taken {
-            entry.pause_requested.store(true, Ordering::SeqCst);
-            entry.cancel.cancel();
-        }
+        let ending = self.end_runs(Ending::Pause, |id| taken.iter().any(|other| other == id));
+        let deadline = tokio::time::Instant::now() + STOP_LIMIT;
         let mut finished = Vec::new();
-        for (id, entry) in taken {
-            let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
+        for (id, ended) in ending {
+            self.has_ended(&id, &ended, deadline).await;
+            // The user has resumed or paused it in the meantime.
+            if !self.metered.paused().contains(&id) {
+                continue;
+            }
             // The run that just ended may have put it in the line after a network failure.
             if self.remove_from_queue(&id) {
                 waiting.push(id);
@@ -396,6 +397,8 @@ impl DownloadManager {
                 Ok(DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled)
             ) {
                 finished.push(id);
+            } else if let Err(error) = self.park(&id).await {
+                warn!(download_id = %id, %error, "could not store a pause");
             }
         }
         for id in waiting {

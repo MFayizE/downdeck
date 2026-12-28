@@ -24,7 +24,7 @@ use dm_platform::{FileSystemKind, VolumeInfo};
 use dm_postproc::media::manifest::{DrmVerdict, inspect_manifest};
 use dm_protocol::v1::{
     DownloadEvent, DownloadProgressItem, DownloadState, EnqueueResponse, PriorityMode,
-    ProgressBatch, ProtocolKind, StreamAudioDto, StreamEnqueueRequest, StreamInspectRequest,
+    ProtocolKind, StreamAudioDto, StreamEnqueueRequest, StreamInspectRequest,
     StreamInspectResponse, StreamKind, StreamVariantDto,
 };
 use dm_protocol::{ErrorCode, Redacted};
@@ -36,14 +36,13 @@ use dm_storage::writer::CompletedWriterSummary;
 use dm_storage::{OsFinalizeHooks, execute_finalize};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::speeds::Speeds;
 use super::{
-    DownloadManager, EphemeralJobConfig, db_to_api_error, net_to_api_error, now_epoch_ms,
-    now_epoch_secs, storage_to_api_error,
+    DownloadManager, EphemeralJobConfig, db_to_api_error, net_to_api_error, now_epoch_secs,
+    storage_to_api_error,
 };
 
 /// `downloads.scheme` of a native stream job.
@@ -390,24 +389,20 @@ impl Reporter {
         let speed = u64::try_from(speed).unwrap_or(u64::MAX);
         *state = (Instant::now(), done);
         drop(state);
-        let global_bps = self.speeds.report(&self.id, speed);
-        let _ = self
-            .events
-            .send(DownloadEvent::ProgressBatch(ProgressBatch {
-                seq: self.seq.fetch_add(1, Ordering::Relaxed),
-                ts_ms: now_epoch_ms(),
-                global_bps,
-                items: vec![DownloadProgressItem {
-                    id: self.id.clone(),
-                    downloaded_bytes: done,
-                    total_bytes: total,
-                    speed_bps: speed,
-                    eta_secs: total.and_then(|t| t.saturating_sub(done).checked_div(speed)),
-                    active_workers: workers,
-                    protocol: self.protocol,
-                    segments: Vec::new(),
-                }],
-            }));
+        self.speeds.send(
+            &self.events,
+            &self.seq,
+            DownloadProgressItem {
+                id: self.id.clone(),
+                downloaded_bytes: done,
+                total_bytes: total,
+                speed_bps: speed,
+                eta_secs: total.and_then(|t| t.saturating_sub(done).checked_div(speed)),
+                active_workers: workers,
+                protocol: self.protocol,
+                segments: Vec::new(),
+            },
+        );
     }
 }
 
@@ -939,7 +934,7 @@ impl DownloadManager {
         self: &Arc<Self>,
         id: &str,
         dest_dir: &Path,
-        busy: Option<JoinHandle<()>>,
+        busy: Option<CancellationToken>,
     ) {
         self.remove_stream_staging(id, dest_dir).await;
         let Some(run) = busy else {
@@ -948,7 +943,7 @@ impl DownloadManager {
         let mgr = Arc::clone(self);
         let (id, dest_dir) = (id.to_owned(), dest_dir.to_path_buf());
         tokio::spawn(async move {
-            let _ = run.await;
+            run.cancelled().await;
             mgr.remove_stream_staging(&id, &dest_dir).await;
         });
     }
@@ -1034,14 +1029,17 @@ mod tests {
         let (disk_is_free, waiting) = tokio::sync::oneshot::channel::<()>();
         let (wrote, written) = tokio::sync::oneshot::channel::<()>();
         let folder = staging.clone();
-        let run = tokio::spawn(async move {
+        let ended = tokio_util::sync::CancellationToken::new();
+        let run = ended.clone();
+        tokio::spawn(async move {
             waiting.await.expect("signal");
             std::fs::create_dir_all(&folder).expect("folder");
             std::fs::write(folder.join("t0-00001.seg"), b"x").expect("segment");
+            run.cancel();
             wrote.send(()).expect("signal");
         });
 
-        mgr.discard_stream("id", dir.path(), Some(run)).await;
+        mgr.discard_stream("id", dir.path(), Some(ended)).await;
         assert!(!staging.exists());
         disk_is_free.send(()).expect("signal");
         written.await.expect("the run ends");

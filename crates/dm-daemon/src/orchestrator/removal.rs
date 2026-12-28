@@ -88,15 +88,18 @@ impl DownloadManager {
         if let Ok(detail) = self.store.get_download(id).await
             && dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok()
         {
-            self.discard_stream(id, Path::new(&detail.summary.dest_dir), busy)
+            self.discard_stream(id, Path::new(&detail.summary.dest_dir), busy.clone())
                 .await;
         }
         if let Some(files) = files {
-            if let Some(path) = files.temp_path {
-                let _ = std::fs::remove_file(path);
-            }
-            self.remove_staged_partials(id, &files.dest_dir, &files.filename)
+            let mut left = self
+                .remove_staged_partials(id, &files.dest_dir, &files.filename)
                 .await;
+            if let Some(path) = files.temp_path {
+                let _ = std::fs::remove_file(&path);
+                left.push(PathBuf::from(path));
+            }
+            self.remove_after(busy.clone(), left);
         }
         self.protocols.scrub_resume(&self.store, id).await;
         let deleted = self
