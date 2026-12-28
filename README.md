@@ -196,7 +196,7 @@ downdeck mcp                                      # let an AI assistant read the
 The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
 
 ```sh
-docker pull ghcr.io/mfayize/downdeck:0.4.0
+docker pull ghcr.io/mfayize/downdeck:0.4.1
 ```
 
 The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.
