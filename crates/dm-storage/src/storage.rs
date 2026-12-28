@@ -674,6 +674,79 @@ mod tests {
         );
     }
 
+    /// HTTP/3 brings pieces of about 1,200 bytes. Counted as 64 KiB each, 256 of them used up the
+    /// whole buffer long before it was written out, and the download stood still for ever.
+    #[tokio::test]
+    async fn no_size_of_the_pieces_makes_the_writer_wait_for_ever() {
+        const MIB: usize = 1024 * 1024;
+        for (budget, piece, workers, len) in [
+            (16 * MIB, 1_240, 1, 2 * MIB),
+            (16 * MIB, 1_240, 16, 4 * MIB),
+            (4 * MIB, 1_240, 8, 3 * MIB),
+            (4 * MIB, 700 * 1024, 16, 24 * MIB),
+            (4 * MIB, 3 * MIB, 4, 24 * MIB),
+            (64 * 1024, 1, 3, 3_000),
+            (64 * 1024, 40_000, 4, MIB),
+            (100_000, 33_333, 5, MIB),
+        ] {
+            let case = format!("{budget} budget, {workers} workers, pieces of {piece}");
+            let dir = TempDir::new().expect("tempdir");
+            let storage = Arc::new(CoalescedPositionedStorage::with_test_hooks(
+                Arc::new(OsVolumeProber),
+                Arc::new(OsFinalizeHooks),
+                0,
+                None,
+            ));
+            let source: Bytes = (0..len)
+                .map(|i| u8::try_from(i.wrapping_mul(131) % 251).unwrap_or(0))
+                .collect();
+            let handle = storage
+                .prepare(FileAllocationSpec {
+                    download_id: "dl-pieces".to_owned(),
+                    dest: resolve_safe_dest(dir.path(), "pieces.bin").expect("safe dest"),
+                    total_bytes: Some(len as u64),
+                    write_buffer_bytes: budget,
+                    overwrite_existing: false,
+                })
+                .await
+                .expect("prepare");
+            let mut set = tokio::task::JoinSet::new();
+            let share = len.div_ceil(workers);
+            for worker in 0..workers {
+                let (storage, handle) = (Arc::clone(&storage), handle.clone());
+                let (start, end) = (worker * share, ((worker + 1) * share).min(len));
+                let part = source.slice(start..end);
+                set.spawn(async move {
+                    let id = u32::try_from(worker).expect("id");
+                    for at in (0..part.len()).step_by(piece) {
+                        let bytes = part.slice(at..(at + piece).min(part.len()));
+                        storage
+                            .write_chunk(&handle, id, (start + at) as u64, bytes)
+                            .await
+                            .expect("write");
+                    }
+                });
+            }
+            let all = async { while set.join_next().await.is_some() {} };
+            assert!(
+                tokio::time::timeout(Duration::from_secs(20), all)
+                    .await
+                    .is_ok(),
+                "stands still: {case}"
+            );
+            let peak = storage.peak_inflight_bytes("dl-pieces").expect("peak");
+            assert!(peak <= budget, "{peak} bytes in memory: {case}");
+            let done = storage
+                .finalize(handle, &test_origin(), false)
+                .await
+                .expect("finalize");
+            assert!(
+                fs::read(&done.final_path).expect("read") == source,
+                "content: {case}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn partial_block_1_5_mib_only_emits_block_0_until_block_1_completes() {
         let dir = TempDir::new().expect("tempdir");

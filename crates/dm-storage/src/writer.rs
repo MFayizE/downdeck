@@ -17,8 +17,8 @@ use crate::merkle::{
     hash_block_chaining_value, hash_single_block_file, new_block_hasher,
 };
 
-/// Permit granularity for bounded write-buffer backpressure (`64 KiB`).
-pub const PERMIT_UNIT_BYTES: usize = 64 * 1024;
+/// Smallest per-download write-back buffer (`64 KiB`).
+pub const MIN_WRITE_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Default bounded per-download write-back buffer (`16 MiB`).
 pub const DEFAULT_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -54,8 +54,8 @@ enum WriterCmd {
         segment_id: u32,
         offset: u64,
         data: Bytes,
+        /// One permit for each byte.
         permit: OwnedSemaphorePermit,
-        byte_charge: usize,
     },
     FlushAndSync {
         reply: oneshot::Sender<Result<Vec<VerifiedBlockCv>, StorageError>>,
@@ -124,14 +124,12 @@ impl DownloadWriterHandle {
         requested_buffer_bytes: usize,
         artificial_write_delay: Option<Duration>,
     ) -> Result<Self, StorageError> {
-        let clamped_budget = if requested_buffer_bytes == 0 {
+        let budget_bytes = if requested_buffer_bytes == 0 {
             DEFAULT_WRITE_BUFFER_BYTES
         } else {
-            requested_buffer_bytes.clamp(PERMIT_UNIT_BYTES, MAX_WRITE_BUFFER_BYTES)
+            requested_buffer_bytes.clamp(MIN_WRITE_BUFFER_BYTES, MAX_WRITE_BUFFER_BYTES)
         };
-        let total_permits = clamped_budget.div_ceil(PERMIT_UNIT_BYTES).max(1);
-        let budget_bytes = total_permits * PERMIT_UNIT_BYTES;
-        let budget_sem = Arc::new(Semaphore::new(total_permits));
+        let budget_sem = Arc::new(Semaphore::new(budget_bytes));
         let inflight_bytes = Arc::new(AtomicUsize::new(0));
         let peak_inflight_bytes = Arc::new(AtomicUsize::new(0));
 
@@ -158,7 +156,7 @@ impl DownloadWriterHandle {
         Ok(Self {
             tx,
             budget_sem,
-            budget_bytes: total_permits * PERMIT_UNIT_BYTES,
+            budget_bytes,
             inflight_bytes,
             peak_inflight_bytes,
             join: Some(join),
@@ -173,8 +171,11 @@ impl DownloadWriterHandle {
         self.budget_bytes
     }
 
-    /// Acquires bounded backpressure permits (`64 KiB` units) before enqueuing
-    /// `data` to the single-owner disk writer thread.
+    /// Waits until `data` fits the write buffer and gives it to the disk writer thread.
+    ///
+    /// This cannot wait for ever while the disk works: the buffer counts bytes, the writer thread
+    /// keeps less than half of it (`global_flush_watermark`), and no piece is larger than the
+    /// other half. Permits that count anything else, such as pieces, break this.
     pub async fn write_chunk(
         &self,
         segment_id: u32,
@@ -185,42 +186,33 @@ impl DownloadWriterHandle {
             return Ok(());
         }
 
-        // Split oversized chunks cleanly so a single chunk never deadlocks
-        // against a smaller test budget.
         let mut cur_offset = offset;
         let mut remaining = data;
         while !remaining.is_empty() {
-            let max_slice = self.budget_bytes.min(MERKLE_BLOCK_SIZE);
+            let max_slice = (self.budget_bytes / 2).min(MERKLE_BLOCK_SIZE);
             let take = remaining.len().min(max_slice);
             let piece = remaining.split_to(take);
-            let permits_needed =
-                u32::try_from(piece.len().div_ceil(PERMIT_UNIT_BYTES).max(1)).unwrap_or(u32::MAX);
-
             let permit = Arc::clone(&self.budget_sem)
-                .acquire_many_owned(permits_needed)
+                .acquire_many_owned(u32::try_from(take).unwrap_or(u32::MAX))
                 .await
                 .map_err(|_| StorageError::Io("disk writer semaphore closed".to_owned()))?;
+            // Before the bytes are counted, so that a dropped future leaves nothing behind.
+            let place = self
+                .tx
+                .reserve()
+                .await
+                .map_err(|_| StorageError::Io("disk writer thread terminated".to_owned()))?;
 
-            let byte_charge = piece.len();
-            let now_inflight =
-                self.inflight_bytes.fetch_add(byte_charge, Ordering::AcqRel) + byte_charge;
+            let now_inflight = self.inflight_bytes.fetch_add(take, Ordering::AcqRel) + take;
             self.peak_inflight_bytes
                 .fetch_max(now_inflight, Ordering::AcqRel);
 
-            let send_res = self
-                .tx
-                .send(WriterCmd::Write {
-                    segment_id,
-                    offset: cur_offset,
-                    data: piece,
-                    permit,
-                    byte_charge,
-                })
-                .await;
-            if send_res.is_err() {
-                self.inflight_bytes.fetch_sub(byte_charge, Ordering::AcqRel);
-                return Err(StorageError::Io("disk writer thread terminated".to_owned()));
-            }
+            place.send(WriterCmd::Write {
+                segment_id,
+                offset: cur_offset,
+                data: piece,
+                permit,
+            });
             cur_offset = cur_offset.saturating_add(take as u64);
         }
 
@@ -349,7 +341,8 @@ struct SegmentCoalescer {
     start_offset: u64,
     next_offset: u64,
     buf: Vec<u8>,
-    permits: Vec<(OwnedSemaphorePermit, usize)>,
+    /// One for each byte in `buf`.
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl SegmentCoalescer {
@@ -358,7 +351,7 @@ impl SegmentCoalescer {
             start_offset: offset,
             next_offset: offset,
             buf: Vec::with_capacity(COALESCE_FLUSH_THRESHOLD_BYTES),
-            permits: Vec::new(),
+            permit: None,
         }
     }
 }
@@ -430,7 +423,7 @@ impl WriterThreadState {
             max_written_end: 0,
             fs_kind,
             supports_motw,
-            global_flush_watermark: (budget_bytes / 2).max(PERMIT_UNIT_BYTES),
+            global_flush_watermark: budget_bytes / 2,
             inflight_bytes,
             artificial_write_delay,
             coalescers: BTreeMap::new(),
@@ -463,19 +456,15 @@ impl WriterThreadState {
                     offset,
                     data,
                     permit,
-                    byte_charge,
                 } => {
                     if self.fatal_err.is_some() {
-                        self.inflight_bytes.fetch_sub(byte_charge, Ordering::AcqRel);
-                        drop(permit);
+                        self.release(Some(permit));
                         continue;
                     }
-                    if let Err(err) =
-                        self.handle_write(segment_id, offset, &data, permit, byte_charge)
-                    {
+                    if let Err(err) = self.handle_write(segment_id, offset, &data, permit) {
                         self.fatal_err = Some(err);
                     }
-                    self.copy_after_write(byte_charge);
+                    self.copy_after_write(data.len());
                 }
                 WriterCmd::BeginMove { to, copied } => self.handle_begin_move(to, copied),
                 WriterCmd::EndMove { keep, reply } => {
@@ -657,7 +646,6 @@ impl WriterThreadState {
         offset: u64,
         data: &[u8],
         permit: OwnedSemaphorePermit,
-        byte_charge: usize,
     ) -> Result<(), StorageError> {
         let needs_flush_before = self
             .coalescers
@@ -678,7 +666,10 @@ impl WriterThreadState {
         }
         entry.buf.extend_from_slice(data);
         entry.next_offset = entry.next_offset.saturating_add(data.len() as u64);
-        entry.permits.push((permit, byte_charge));
+        match &mut entry.permit {
+            Some(held) => held.merge(permit),
+            None => entry.permit = Some(permit),
+        }
 
         let should_flush = entry.buf.len() >= COALESCE_FLUSH_THRESHOLD_BYTES
             || (entry.start_offset / MERKLE_BLOCK_SIZE_U64)
@@ -688,7 +679,7 @@ impl WriterThreadState {
             self.flush_segment(segment_id)?;
         }
 
-        // Prevent multi-segment semaphore deadlock: whenever aggregate bytes
+        // Prevent a deadlock (see `write_chunk`): whenever aggregate bytes
         // parked across all segment coalescers reach half the per-download
         // write-buffer budget, flush the largest coalescer immediately so
         // permits always return to waiting workers.
@@ -715,7 +706,7 @@ impl WriterThreadState {
             return Ok(());
         };
         if coalescer.buf.is_empty() {
-            self.release_permits(&mut coalescer.permits);
+            self.release(coalescer.permit.take());
             return Ok(());
         }
 
@@ -758,7 +749,7 @@ impl WriterThreadState {
         })();
 
         // Always release backpressure permits even on write error so callers never deadlock.
-        self.release_permits(&mut coalescer.permits);
+        self.release(coalescer.permit.take());
         res
     }
 
@@ -770,10 +761,10 @@ impl WriterThreadState {
         Ok(())
     }
 
-    fn release_permits(&self, permits: &mut Vec<(OwnedSemaphorePermit, usize)>) {
-        for (permit, charged) in permits.drain(..) {
-            self.inflight_bytes.fetch_sub(charged, Ordering::AcqRel);
-            drop(permit);
+    fn release(&self, permit: Option<OwnedSemaphorePermit>) {
+        if let Some(permit) = permit {
+            self.inflight_bytes
+                .fetch_sub(permit.num_permits(), Ordering::AcqRel);
         }
     }
 

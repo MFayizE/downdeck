@@ -25,5 +25,5 @@ pub use storage::{
 };
 pub use writer::{
     COALESCE_FLUSH_THRESHOLD_BYTES, CompletedWriterSummary, DEFAULT_WRITE_BUFFER_BYTES,
-    DownloadWriterHandle, MAX_WRITE_BUFFER_BYTES, PERMIT_UNIT_BYTES,
+    DownloadWriterHandle, MAX_WRITE_BUFFER_BYTES, MIN_WRITE_BUFFER_BYTES,
 };
