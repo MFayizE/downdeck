@@ -1606,7 +1606,27 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     .subscribe_events(Some(100))
                     .await
                     .map_err(|e| e.to_string())?;
-                while let Some(evt) = stream.next_event().await.map_err(|e| e.to_string())? {
+                loop {
+                    // It can have ended, or have been deleted, without an event for this command.
+                    let Ok(next) = tokio::time::timeout(LOOK_AGAIN, stream.next_event()).await
+                    else {
+                        if let Some(target) = &id {
+                            let now = client
+                                .get_download(target)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            if is_over(now.summary.state) {
+                                if !cli.json && !cli.quiet {
+                                    println!("{}  {:?}", now.summary.id, now.summary.state);
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    };
+                    let Some(evt) = next.map_err(|e| e.to_string())? else {
+                        break;
+                    };
                     if cli.json {
                         print_json(&evt)?;
                     } else if !cli.quiet {
@@ -1619,6 +1639,12 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                                 | DownloadEvent::DownloadFailed { ref id, .. }
                                 if id == target
                         )
+                    {
+                        break;
+                    }
+                    if let Some(ref target) = id
+                        && matches!(evt, DownloadEvent::StateChanged { ref id, to, .. }
+                            if id == target && to == DownloadState::Cancelled)
                     {
                         break;
                     }
@@ -2619,6 +2645,16 @@ fn parse_rate_bps(raw: &str) -> Result<u64, String> {
         .parse()
         .map_err(|_| format!("invalid rate `{raw}`"))?;
     Ok(base.saturating_mul(mult))
+}
+
+/// How often `status --watch` looks at the download itself, next to the events.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+const fn is_over(state: DownloadState) -> bool {
+    matches!(
+        state,
+        DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+    )
 }
 
 fn parse_cli_state(raw: &str) -> Result<DownloadState, String> {
